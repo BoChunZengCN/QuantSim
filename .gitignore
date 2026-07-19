@@ -1,0 +1,16 @@
+.env
+.uv-cache/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+node_modules/
+.pnpm-store/
+dist/
+test-results/
+playwright-report/
+.codex-analysis/
+data/

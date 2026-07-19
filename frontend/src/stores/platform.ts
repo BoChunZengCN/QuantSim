@@ -1,0 +1,160 @@
+import { defineStore } from "pinia"
+
+import { apiRequest } from "../api/client"
+import type {
+  ComparisonSnapshot,
+  EventEnvelope,
+  Health,
+  MarketEvent,
+  Quality,
+  QualityConfiguration,
+  Source,
+} from "../api/types"
+
+const emptyQuality = (): Quality => ({
+  accepted: 0,
+  duplicates: 0,
+  out_of_order: 0,
+  invalid: 0,
+  latency_ms: null,
+})
+
+export const usePlatformStore = defineStore("platform", {
+  state: () => ({
+    health: null as Health | null,
+    sources: [] as Source[],
+    quality: emptyQuality(),
+    latest: {} as Record<string, MarketEvent>,
+    socketState: "disconnected" as "connected" | "connecting" | "disconnected",
+    error: "",
+    socket: null as WebSocket | null,
+    reconnectAttempts: 0,
+    comparison: null as ComparisonSnapshot | null,
+    qualityConfig: null as QualityConfiguration | null,
+  }),
+  getters: {
+    runningSources: (state) => state.sources.filter((source) => source.state === "running").length,
+    subscribedSymbols: (state) =>
+      new Set(state.sources.flatMap((source) => source.symbols)).size,
+  },
+  actions: {
+    request<T>(path: string, init?: RequestInit): Promise<T> {
+      return apiRequest<T>(path, init)
+    },
+    async refresh() {
+      try {
+        const [health, sources, quality] = await Promise.all([
+          this.request<Health>("/api/health"),
+          this.request<Source[]>("/api/sources"),
+          this.request<Quality>("/api/quality"),
+        ])
+        this.health = health
+        this.sources = sources
+        this.quality = quality
+        this.error = ""
+      } catch (error) {
+        this.error = error instanceof Error ? error.message : "无法连接后端"
+      }
+    },
+    applyEnvelope(envelope: EventEnvelope) {
+      if (envelope.version !== 1 || envelope.type !== "market_event") return
+      this.latest[`${envelope.data.market}:${envelope.data.symbol}`] = envelope.data
+    },
+    connect() {
+      if (this.socket?.readyState === WebSocket.OPEN) return
+      this.socketState = "connecting"
+      const protocol = location.protocol === "https:" ? "wss" : "ws"
+      this.socket = new WebSocket(`${protocol}://${location.host}/ws/events`)
+      this.socket.onopen = async () => {
+        this.socketState = "connected"
+        this.reconnectAttempts = 0
+        await this.refresh()
+      }
+      this.socket.onmessage = (message) => this.applyEnvelope(JSON.parse(message.data))
+      this.socket.onclose = () => {
+        this.socketState = "disconnected"
+        const delay = Math.min(30_000, 1000 * 2 ** this.reconnectAttempts++)
+        window.setTimeout(() => this.connect(), delay)
+      }
+    },
+    async createSource(payload: Record<string, unknown>) {
+      await this.request<Source>("/api/sources", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      })
+      await this.refresh()
+    },
+    async addSymbol(sourceId: string, symbol: string) {
+      await this.request(`/api/sources/${sourceId}/subscriptions`, {
+        method: "POST",
+        body: JSON.stringify({ symbol }),
+      })
+      await this.refresh()
+    },
+    async action(sourceId: string, action: string) {
+      await this.request(`/api/sources/${sourceId}/actions/${action}`, { method: "POST" })
+      await this.refresh()
+    },
+    async inject(sourceId: string, type: "duplicate" | "out_of_order" | "delay") {
+      await this.request(`/api/sources/${sourceId}/injections`, {
+        method: "POST",
+        body: JSON.stringify({ type }),
+      })
+    },
+    async loadComparison(market: string, symbol: string) {
+      this.comparison = await this.request<ComparisonSnapshot>(
+        `/api/comparison/${market}/${symbol}`,
+      )
+    },
+    async setBenchmark(market: string, symbol: string, sourceId: string) {
+      await this.request(`/api/comparison/${market}/${symbol}/benchmark`, {
+        method: "PUT",
+        body: JSON.stringify({ source_id: sourceId }),
+      })
+      await this.loadComparison(market, symbol)
+    },
+    async assignPrimary(market: string, symbol: string, sourceId: string) {
+      await this.request(`/api/routing/${market}/${symbol}/primary`, {
+        method: "PUT",
+        body: JSON.stringify({ source_id: sourceId }),
+      })
+      await this.loadComparison(market, symbol)
+    },
+    async setAutoSwitch(market: string, symbol: string, enabled: boolean) {
+      await this.request(`/api/routing/${market}/${symbol}/auto-switch`, {
+        method: "PUT",
+        body: JSON.stringify({ enabled }),
+      })
+      await this.loadComparison(market, symbol)
+    },
+    validateQualityConfig(config: QualityConfiguration): string {
+      if (config.weights) {
+        const total = Object.values(config.weights).reduce((sum, value) => sum + value, 0)
+        if (total !== 100) return "四项权重总和必须为 100"
+      }
+      if (
+        config.degraded_score !== undefined &&
+        config.recovery_score !== undefined &&
+        config.recovery_score <= config.degraded_score
+      ) {
+        return "恢复评分必须高于异常评分"
+      }
+      return ""
+    },
+    async loadQualityConfig() {
+      const response = await this.request<{ global: QualityConfiguration }>(
+        "/api/quality/config",
+      )
+      this.qualityConfig = response.global
+    },
+    async saveQualityConfig(config: QualityConfiguration) {
+      const validation = this.validateQualityConfig(config)
+      if (validation) throw new Error(validation)
+      await this.request("/api/quality/config/global", {
+        method: "PATCH",
+        body: JSON.stringify(config),
+      })
+      await this.loadQualityConfig()
+    },
+  },
+})

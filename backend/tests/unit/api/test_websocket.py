@@ -1,0 +1,37 @@
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from fastapi.testclient import TestClient
+
+from quantsim.main import create_app, create_services
+from quantsim.market_data.models import QuoteEvent
+
+
+def test_websocket_receives_versioned_market_event() -> None:
+    services = create_services()
+    with TestClient(create_app(services=services)) as client:
+        with client.websocket_connect("/ws/events") as websocket:
+            now = datetime.now(UTC)
+            services.run(
+                services.pipeline.handle(
+                    QuoteEvent(
+                        event_id="evt-1",
+                        source_id="sim-1",
+                        market="US",
+                        symbol="AAPL",
+                        source_timestamp=now,
+                        received_timestamp=now,
+                        sequence=1,
+                        bid_price=Decimal("99.99"),
+                        bid_size=Decimal("10"),
+                        ask_price=Decimal("100.01"),
+                        ask_size=Decimal("12"),
+                    )
+                )
+            )
+
+            message = websocket.receive_json()
+
+    assert message["type"] == "market_event"
+    assert message["version"] == 1
+    assert message["data"]["event_id"] == "evt-1"

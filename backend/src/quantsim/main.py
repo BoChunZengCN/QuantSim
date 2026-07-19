@@ -1,0 +1,51 @@
+from uuid import uuid4
+
+from fastapi import FastAPI
+from fastapi import Request
+from pydantic import ValidationError
+
+from quantsim.api.dependencies import ApplicationServices, build_services
+from quantsim.api.errors import (
+    configuration_validation_handler,
+    invalid_transition_handler,
+    source_not_found_handler,
+)
+from quantsim.api.router import router as api_router
+from quantsim.api.websocket import router as websocket_router
+from quantsim.market_data.service import InvalidSourceTransition, SourceNotFound
+from quantsim.shared.config import Settings, get_settings
+
+
+def create_services() -> ApplicationServices:
+    return build_services()
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    services: ApplicationServices | None = None,
+) -> FastAPI:
+    active_settings = settings or get_settings()
+    app = FastAPI(title="QuantSim API", version="0.1.0")
+    app.state.services = services or create_services()
+
+    @app.middleware("http")
+    async def request_id(request: Request, call_next):
+        request.state.request_id = request.headers.get("x-request-id", str(uuid4()))
+        response = await call_next(request)
+        response.headers["x-request-id"] = request.state.request_id
+        return response
+
+    @app.get("/api/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok", "service": active_settings.app_name}
+
+    app.add_exception_handler(InvalidSourceTransition, invalid_transition_handler)
+    app.add_exception_handler(SourceNotFound, source_not_found_handler)
+    app.add_exception_handler(ValidationError, configuration_validation_handler)
+    app.include_router(api_router)
+    app.include_router(websocket_router)
+    return app
+
+
+app = create_app()

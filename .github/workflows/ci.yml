@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.13.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: |
+            QuantSim/frontend/pnpm-lock.yaml
+            QuantSim/e2e/pnpm-lock.yaml
+      - name: Backend unit checks
+        working-directory: QuantSim/backend
+        run: |
+          uv sync --group dev
+          uv run ruff check .
+          uv run pytest tests/unit -q
+      - name: Frontend checks
+        working-directory: QuantSim/frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm lint
+          pnpm test
+          pnpm build
+      - name: Build and start stack
+        working-directory: QuantSim
+        run: docker compose up -d --build
+      - name: Install E2E dependencies
+        working-directory: QuantSim/e2e
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+      - name: Run acceptance test
+        working-directory: QuantSim/e2e
+        run: pnpm test
+      - name: Collect container logs
+        if: failure()
+        working-directory: QuantSim
+        run: docker compose logs --no-color

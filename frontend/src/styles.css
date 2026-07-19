@@ -1,0 +1,53 @@
+:root {
+  font-family: Inter, "Segoe UI", "Microsoft YaHei", sans-serif;
+  color: #eaf1f8;
+  background: #07111f;
+  font-synthesis: none;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 1080px; min-height: 100vh; background: #07111f; }
+button, input { font: inherit; }
+.shell { min-height: 100vh; display: grid; grid-template-columns: 238px 1fr; }
+.sidebar { background: #091522; border-right: 1px solid #1b2b3b; padding: 28px 18px; display: flex; flex-direction: column; }
+.brand { display: flex; align-items: center; gap: 12px; padding: 0 8px 34px; }
+.brand-mark { width: 38px; height: 38px; display: grid; place-items: center; background: #20d6a3; color: #062018; font-weight: 900; border-radius: 8px; }
+.brand strong { display: block; font-size: 17px; letter-spacing: .04em; }
+.brand small { display: block; color: #61788b; letter-spacing: .18em; font-size: 9px; margin-top: 3px; }
+nav { display: grid; gap: 6px; }
+nav a { color: #7f94a5; text-decoration: none; padding: 12px 14px; border-radius: 7px; display: flex; gap: 14px; align-items: center; }
+nav a span { color: #3d5669; font: 11px ui-monospace, monospace; }
+nav a.router-link-active { background: #122638; color: #f7fbff; box-shadow: inset 3px 0 #20d6a3; }
+.sidebar-footer { margin-top: auto; color: #63798a; font-size: 12px; padding: 12px; border-top: 1px solid #17283a; }
+.pulse { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #f5a524; margin-right: 7px; }
+.pulse.live { background: #20d6a3; box-shadow: 0 0 12px #20d6a3; }
+main { padding: 30px 38px 56px; background: radial-gradient(circle at 88% -10%, #143149 0, transparent 34%), #07111f; }
+header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 28px; }
+h1 { margin: 4px 0 0; font-size: 27px; letter-spacing: -.02em; }
+.eyebrow { margin: 0; color: #20d6a3; font: 10px ui-monospace, monospace; letter-spacing: .18em; }
+.header-status { display: flex; gap: 16px; align-items: center; color: #72899b; font-size: 12px; }
+.header-status span { border: 1px solid #785e26; color: #e4bb56; padding: 7px 10px; border-radius: 4px; }
+.header-status b { color: #20d6a3; font: 11px ui-monospace, monospace; }
+.grid { display: grid; gap: 16px; }
+.metrics { grid-template-columns: repeat(4, 1fr); }
+.card { border: 1px solid #1b3042; background: rgba(10, 25, 39, .9); border-radius: 9px; padding: 20px; box-shadow: 0 14px 40px rgba(0,0,0,.12); }
+.card h2 { font-size: 13px; margin: 0 0 18px; color: #8ca0b0; font-weight: 600; }
+.metric-value { font: 30px ui-monospace, monospace; color: #f6fbff; }
+.metric-label { color: #5f7789; font-size: 11px; margin-top: 7px; }
+.accent { color: #20d6a3; }
+.two-column { grid-template-columns: 1.4fr 1fr; margin-top: 16px; }
+table { width: 100%; border-collapse: collapse; }
+th { color: #597184; text-align: left; font: 10px ui-monospace, monospace; letter-spacing: .08em; padding: 10px; border-bottom: 1px solid #1b3042; }
+td { padding: 13px 10px; border-bottom: 1px solid #122638; font-size: 13px; }
+.status { padding: 4px 8px; border-radius: 4px; font: 10px ui-monospace, monospace; background: #173126; color: #20d6a3; }
+.status.paused, .status.created { background: #302915; color: #e5bc59; }
+.actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.button { border: 1px solid #294257; background: #12283a; color: #d8e5ee; border-radius: 5px; padding: 7px 11px; cursor: pointer; }
+.button.primary { background: #20d6a3; border-color: #20d6a3; color: #062018; font-weight: 700; }
+.form-row { display: grid; grid-template-columns: repeat(4, 1fr) auto; gap: 10px; margin-bottom: 18px; }
+.input { width: 100%; background: #091824; color: #e9f0f5; border: 1px solid #294155; padding: 9px 11px; border-radius: 5px; }
+.empty { color: #5f7789; text-align: center; padding: 36px; }
+.error-banner { border: 1px solid #7c3439; color: #ff9299; background: #2a141a; padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; }
+.mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.positive { color: #20d6a3; } .warning { color: #e5bc59; } .danger { color: #ff6670; }
+@media (max-width: 1200px) { .metrics { grid-template-columns: repeat(2, 1fr); } .two-column { grid-template-columns: 1fr; } }

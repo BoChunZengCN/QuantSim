@@ -1,0 +1,99 @@
+CREATE DATABASE IF NOT EXISTS quantsim;
+
+CREATE TABLE IF NOT EXISTS quantsim.market_events
+(
+    event_id String,
+    event_type LowCardinality(String),
+    source_id LowCardinality(String),
+    market LowCardinality(String),
+    symbol String,
+    source_timestamp DateTime64(6, 'UTC'),
+    received_timestamp DateTime64(6, 'UTC'),
+    sequence UInt64,
+    bid_price Nullable(Decimal64(8)),
+    bid_size Nullable(Decimal64(8)),
+    ask_price Nullable(Decimal64(8)),
+    ask_size Nullable(Decimal64(8)),
+    trade_price Nullable(Decimal64(8)),
+    trade_quantity Nullable(Decimal64(8)),
+    schema_version UInt16
+)
+ENGINE = ReplacingMergeTree
+PARTITION BY toYYYYMMDD(source_timestamp)
+ORDER BY (market, symbol, source_timestamp, event_id);
+
+CREATE TABLE IF NOT EXISTS quantsim.quality_metrics
+(
+    source_id String,
+    window_start DateTime64(3, 'UTC'),
+    accepted UInt64,
+    duplicates UInt64,
+    out_of_order UInt64,
+    invalid UInt64,
+    latency_ms Nullable(UInt32)
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMMDD(window_start)
+ORDER BY (source_id, window_start);
+
+CREATE TABLE IF NOT EXISTS quantsim.status_events
+(
+    event_id String,
+    source_id String,
+    event_type LowCardinality(String),
+    occurred_at DateTime64(6, 'UTC'),
+    details_json String
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMMDD(occurred_at)
+ORDER BY (source_id, occurred_at, event_id);
+
+CREATE TABLE IF NOT EXISTS quantsim.source_quality_history
+(
+    market LowCardinality(String),
+    symbol String,
+    source_id String,
+    measured_at DateTime64(6, 'UTC'),
+    total_score Decimal32(2),
+    availability_score Decimal32(2),
+    latency_score Decimal32(2),
+    completeness_score Decimal32(2),
+    accuracy_score Decimal32(2),
+    p95_latency_ms UInt32,
+    deviation_percent Nullable(Decimal32(4)),
+    state LowCardinality(String),
+    confidence LowCardinality(String),
+    config_version UInt64
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMMDD(measured_at)
+ORDER BY (market, symbol, source_id, measured_at);
+
+CREATE TABLE IF NOT EXISTS quantsim.routing_switches
+(
+    market LowCardinality(String),
+    symbol String,
+    previous_source_id Nullable(String),
+    new_source_id Nullable(String),
+    reason LowCardinality(String),
+    previous_score Nullable(Decimal32(2)),
+    new_score Nullable(Decimal32(2)),
+    elapsed_ms UInt32,
+    config_version UInt64,
+    switched_at DateTime64(6, 'UTC')
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMMDD(switched_at)
+ORDER BY (market, symbol, switched_at);
+
+CREATE TABLE IF NOT EXISTS quantsim.quality_config_audit
+(
+    version UInt64,
+    scope String,
+    before_json String,
+    after_json String,
+    changed_at DateTime64(6, 'UTC')
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMMDD(changed_at)
+ORDER BY (scope, changed_at, version);
