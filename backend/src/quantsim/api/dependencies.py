@@ -9,6 +9,10 @@ from quantsim.quality.config import ConfigRegistry
 from quantsim.routing.service import RoutingService
 from quantsim.storage.memory import InMemoryHistory, InMemoryHotState
 from quantsim.streaming.ports import InMemoryEventBus, Pipeline
+from quantsim.trading.coordinator import TradingCoordinator
+from quantsim.trading.events import InMemoryTradingEventBus
+from quantsim.trading.repository import InMemoryTradingRepository
+from quantsim.trading.service import TradingService
 
 
 @dataclass
@@ -23,6 +27,9 @@ class ApplicationServices:
     routing: RoutingService
     comparison: ComparisonCoordinator
     selected_bus: InMemoryEventBus
+    trading: TradingService
+    trading_coordinator: TradingCoordinator
+    trading_events: InMemoryTradingEventBus
 
     def run(self, operation: Coroutine[Any, Any, Any]) -> Any:
         return asyncio.run(operation)
@@ -42,7 +49,12 @@ def build_services() -> ApplicationServices:
         routing=routing,
         selected_bus=selected_bus,
     )
+    trading_repository = InMemoryTradingRepository()
+    trading_events = InMemoryTradingEventBus()
+    trading = TradingService(trading_repository, trading_events)
+    trading_coordinator = TradingCoordinator(trading)
     bus.subscribe(comparison.handle)
+    selected_bus.subscribe(trading_coordinator.handle)
     return ApplicationServices(
         sources=SourceService(event_handler=pipeline.handle),
         bus=bus,
@@ -54,4 +66,7 @@ def build_services() -> ApplicationServices:
         routing=routing,
         comparison=comparison,
         selected_bus=selected_bus,
+        trading=trading,
+        trading_coordinator=trading_coordinator,
+        trading_events=trading_events,
     )

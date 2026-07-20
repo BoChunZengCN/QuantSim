@@ -27,11 +27,17 @@ from quantsim.trading.models import (
 )
 from quantsim.trading.repository import InMemoryTradingRepository
 from quantsim.trading.matching import MatchingEngine
+from quantsim.trading.events import InMemoryTradingEventBus
 
 
 class TradingService:
-    def __init__(self, repository: InMemoryTradingRepository) -> None:
+    def __init__(
+        self,
+        repository: InMemoryTradingRepository,
+        events: InMemoryTradingEventBus | None = None,
+    ) -> None:
         self.repository = repository
+        self.events = events or InMemoryTradingEventBus()
         self._bootstrap()
 
     def _bootstrap(self) -> None:
@@ -153,6 +159,10 @@ class TradingService:
                 )
             self.repository.orders[order.order_id] = order
             self.repository.request_ids[command.client_request_id] = order.order_id
+            self.events.publish("order_updated", order)
+            self.events.publish(
+                "account_updated", self.repository.accounts[account.account_id]
+            )
             return order
 
     async def cancel_order(
@@ -190,6 +200,17 @@ class TradingService:
                 )
             cancelled = order.cancel(timestamp)
             self.repository.orders[order_id] = cancelled
+            self.events.publish("order_updated", cancelled)
+            self.events.publish(
+                "account_updated", self.repository.accounts[account.account_id]
+            )
+            if order.side is OrderSide.SELL:
+                self.events.publish(
+                    "position_updated",
+                    self.repository.positions[
+                        (order.account_id, order.market.value, order.symbol)
+                    ],
+                )
             return cancelled
 
     def list_orders(self) -> list[Order]:
@@ -260,6 +281,17 @@ class TradingService:
                     )
                 self.repository.orders[order.order_id] = updated_order
                 self.repository.fills.append(fill)
+                self.events.publish("order_updated", updated_order)
+                self.events.publish("fill_created", fill)
+                self.events.publish(
+                    "account_updated", self.repository.accounts[account.account_id]
+                )
+                self.events.publish(
+                    "position_updated",
+                    self.repository.positions[
+                        (order.account_id, order.market.value, order.symbol)
+                    ],
+                )
                 created.append(fill)
             return created
 
@@ -312,3 +344,9 @@ class TradingService:
         return self.repository.positions[
             (account_id, market.value, symbol.strip().upper())
         ]
+
+    def get_quote(self, market: Market, symbol: str) -> QuoteEvent:
+        try:
+            return self.repository.quotes[(market.value, symbol.strip().upper())]
+        except KeyError as error:
+            raise QuoteUnavailable(f"{market}:{symbol}") from error

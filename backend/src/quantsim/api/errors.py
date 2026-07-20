@@ -5,6 +5,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from quantsim.market_data.service import InvalidSourceTransition, SourceNotFound
+from quantsim.trading.errors import TradingError
 
 
 def error_payload(code: str, message: str, request_id: str | None = None) -> dict[str, object]:
@@ -45,6 +46,17 @@ async def configuration_validation_handler(
         content=error_payload(
             "invalid_configuration",
             str(error.errors()[0]["msg"]),
+            getattr(request.state, "request_id", None),
+        ),
+    )
+
+
+async def trading_error_handler(request: Request, error: TradingError) -> JSONResponse:
+    return JSONResponse(
+        status_code=error.status_code,
+        content=error_payload(
+            error.code,
+            str(error),
             getattr(request.state, "request_id", None),
         ),
     )
