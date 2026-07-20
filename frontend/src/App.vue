@@ -17,6 +17,7 @@ const navigation = [
   ["/comparison", "多源对比", "06"],
   ["/routing", "主备路由", "07"],
   ["/quality-config", "质量配置", "08"],
+  ["/trading", "模拟交易", "09"],
 ]
 
 onMounted(async () => {

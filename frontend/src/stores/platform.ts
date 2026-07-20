@@ -10,6 +10,13 @@ import type {
   QualityConfiguration,
   Source,
 } from "../api/types"
+import type {
+  SubmitOrderPayload,
+  TradingAccount,
+  TradingFill,
+  TradingOrder,
+  TradingPosition,
+} from "../api/trading-types"
 
 const emptyQuality = (): Quality => ({
   accepted: 0,
@@ -31,6 +38,11 @@ export const usePlatformStore = defineStore("platform", {
     reconnectAttempts: 0,
     comparison: null as ComparisonSnapshot | null,
     qualityConfig: null as QualityConfiguration | null,
+    tradingAccounts: [] as TradingAccount[],
+    tradingOrders: [] as TradingOrder[],
+    tradingFills: [] as TradingFill[],
+    tradingPositions: [] as TradingPosition[],
+    selectedTradingAccountId: "",
   }),
   getters: {
     runningSources: (state) => state.sources.filter((source) => source.state === "running").length,
@@ -57,8 +69,17 @@ export const usePlatformStore = defineStore("platform", {
       }
     },
     applyEnvelope(envelope: EventEnvelope) {
-      if (envelope.version !== 1 || envelope.type !== "market_event") return
-      this.latest[`${envelope.data.market}:${envelope.data.symbol}`] = envelope.data
+      if (envelope.version !== 1) return
+      if (envelope.type === "market_event" || envelope.type === "selected_market_event") {
+        this.latest[`${envelope.data.market}:${envelope.data.symbol}`] = envelope.data
+      }
+      if (
+        ["order_updated", "fill_created", "account_updated", "position_updated"].includes(
+          envelope.type,
+        )
+      ) {
+        void this.loadTrading()
+      }
     },
     connect() {
       if (this.socket?.readyState === WebSocket.OPEN) return
@@ -155,6 +176,37 @@ export const usePlatformStore = defineStore("platform", {
         body: JSON.stringify(config),
       })
       await this.loadQualityConfig()
+    },
+    async loadTrading() {
+      const [accounts, orders, fills, positions] = await Promise.all([
+        this.request<TradingAccount[]>("/api/trading/accounts"),
+        this.request<TradingOrder[]>("/api/trading/orders"),
+        this.request<TradingFill[]>("/api/trading/fills"),
+        this.request<TradingPosition[]>("/api/trading/positions"),
+      ])
+      this.tradingAccounts = accounts
+      this.tradingOrders = orders
+      this.tradingFills = fills
+      this.tradingPositions = positions
+      if (
+        !this.selectedTradingAccountId ||
+        !accounts.some((item) => item.account_id === this.selectedTradingAccountId)
+      ) {
+        this.selectedTradingAccountId = accounts[0]?.account_id ?? ""
+      }
+    },
+    async submitOrder(payload: SubmitOrderPayload) {
+      await this.request<TradingOrder>("/api/trading/orders", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      })
+      await this.loadTrading()
+    },
+    async cancelOrder(orderId: string) {
+      await this.request<TradingOrder>(`/api/trading/orders/${orderId}/cancel`, {
+        method: "POST",
+      })
+      await this.loadTrading()
     },
   },
 })

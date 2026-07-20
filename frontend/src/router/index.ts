@@ -8,6 +8,7 @@ import QualityConfigView from "../views/QualityConfigView.vue"
 import ComparisonView from "../views/ComparisonView.vue"
 import RoutingView from "../views/RoutingView.vue"
 import SourcesView from "../views/SourcesView.vue"
+import TradingView from "../views/TradingView.vue"
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -20,5 +21,6 @@ export const router = createRouter({
     { path: "/comparison", component: ComparisonView, meta: { title: "多源对比" } },
     { path: "/routing", component: RoutingView, meta: { title: "主备路由" } },
     { path: "/quality-config", component: QualityConfigView, meta: { title: "质量配置" } },
+    { path: "/trading", component: TradingView, meta: { title: "模拟交易" } },
   ],
 })

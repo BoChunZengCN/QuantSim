@@ -50,4 +50,20 @@ td { padding: 13px 10px; border-bottom: 1px solid #122638; font-size: 13px; }
 .error-banner { border: 1px solid #7c3439; color: #ff9299; background: #2a141a; padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; }
 .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
 .positive { color: #20d6a3; } .warning { color: #e5bc59; } .danger { color: #ff6670; }
+.trading-stack { display: grid; gap: 16px; }
+.simulation-warning { border: 1px solid #785e26; background: #281f0d; color: #e8c468; padding: 11px 15px; border-radius: 7px; }
+.trading-toolbar { display: grid; grid-template-columns: 2fr repeat(3, 1fr); gap: 18px; align-items: end; }
+.trading-toolbar div span, .quote-grid span, .fund-grid span { display: block; color: #60788b; font-size: 11px; margin-bottom: 7px; }
+.trading-toolbar div strong { font: 16px ui-monospace, monospace; }
+.trading-main { grid-template-columns: 1fr 1.2fr 1fr; }
+.trading-main label { display: block; color: #7e94a5; font-size: 12px; margin: 12px 0; }
+.trading-main label .input { margin-top: 6px; }
+.side-switch, .trading-tabs { display: flex; gap: 7px; margin-bottom: 14px; }
+.side-switch button, .trading-tabs button { border: 1px solid #294257; background: #0c1c2a; color: #8297a7; padding: 8px 16px; border-radius: 5px; cursor: pointer; }
+.side-switch button.active, .trading-tabs button.active { background: #17382f; border-color: #20d6a3; color: #20d6a3; }
+.submit-order { width: 100%; margin-top: 8px; padding: 10px; }
+.quote-symbol { font: 28px ui-monospace, monospace; margin: 24px 0; }
+.quote-grid, .fund-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; }
+.quote-grid strong, .fund-grid strong { font: 20px ui-monospace, monospace; }
+.quote-card p { color: #60788b; margin-top: 28px; }
 @media (max-width: 1200px) { .metrics { grid-template-columns: repeat(2, 1fr); } .two-column { grid-template-columns: 1fr; } }

@@ -37,7 +37,13 @@ export interface Quality {
 }
 
 export interface EventEnvelope {
-  type: "market_event"
+  type:
+    | "market_event"
+    | "selected_market_event"
+    | "order_updated"
+    | "fill_created"
+    | "account_updated"
+    | "position_updated"
   version: 1
   data: MarketEvent
 }
