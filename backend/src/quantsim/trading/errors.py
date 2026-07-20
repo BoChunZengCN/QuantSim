@@ -5,3 +5,12 @@ class TradingError(Exception):
 
 class InvalidOrderTransition(TradingError):
     code = "INVALID_ORDER_TRANSITION"
+
+
+class AccountNotFound(TradingError):
+    code = "ACCOUNT_NOT_FOUND"
+    status_code = 404
+
+
+class AccountMarketMismatch(TradingError):
+    code = "ACCOUNT_MARKET_MISMATCH"
