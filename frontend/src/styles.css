@@ -66,4 +66,16 @@ td { padding: 13px 10px; border-bottom: 1px solid #122638; font-size: 13px; }
 .quote-grid, .fund-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; }
 .quote-grid strong, .fund-grid strong { font: 20px ui-monospace, monospace; }
 .quote-card p { color: #60788b; margin-top: 28px; }
+.trading-main { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.policy-preview { min-width: 0; }
+.preview-summary > span { font: 18px ui-monospace, monospace; font-weight: 700; }
+.preview-summary p { display: flex; justify-content: space-between; color: #748a9a; }
+.policy-checks { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 8px; font-size: 12px; }
+.policy-checks li { border-top: 1px solid #173044; padding-top: 8px; }
+.policy-checks small { display: block; color: #546b7c; margin-top: 3px; }
+.policy-header { display: flex; align-items: flex-start; justify-content: space-between; }
+.policy-grid { grid-template-columns: repeat(4, 1fr); }
+.policy-grid label { color: #7e94a5; font-size: 12px; }
+.policy-grid .input { margin-top: 6px; }
+.check-row { display: flex; align-items: center; gap: 8px; min-height: 42px; }
 @media (max-width: 1200px) { .metrics { grid-template-columns: repeat(2, 1fr); } .two-column { grid-template-columns: 1fr; } }

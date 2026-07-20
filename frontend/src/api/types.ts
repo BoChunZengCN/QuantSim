@@ -44,6 +44,9 @@ export interface EventEnvelope {
     | "fill_created"
     | "account_updated"
     | "position_updated"
+    | "trading_config_updated"
+    | "order_rejected"
+    | "settlement_rolled"
   version: 1
   data: MarketEvent
 }

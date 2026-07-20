@@ -5,6 +5,7 @@ import { usePlatformStore } from "../stores/platform"
 
 const store = usePlatformStore()
 const error = ref("")
+const preview = ref()
 const activeTab = ref("positions")
 const form = reactive({
   symbol: "AAPL",
@@ -12,6 +13,7 @@ const form = reactive({
   order_type: "LIMIT",
   quantity: "10",
   limit_price: "100",
+  previous_close: "",
 })
 const account = computed(() =>
   store.tradingAccounts.find((item) => item.account_id === store.selectedTradingAccountId),
@@ -47,7 +49,7 @@ async function submit() {
     return
   }
   try {
-    await store.submitOrder({
+    const payload = {
       client_request_id: `${Date.now()}-${Math.random()}`,
       account_id: account.value.account_id,
       market: account.value.market,
@@ -56,9 +58,37 @@ async function submit() {
       order_type: form.order_type,
       quantity: form.quantity,
       ...(form.order_type === "LIMIT" ? { limit_price: form.limit_price } : {}),
-    })
+      ...(form.previous_close ? { previous_close: form.previous_close } : {}),
+    }
+    preview.value = await store.previewOrder(payload)
+    if (!preview.value.accepted) {
+      error.value = "规则预检未通过，请查看检查结果"
+      return
+    }
+    await store.submitOrder(payload)
   } catch (caught) {
     error.value = caught instanceof Error ? caught.message : "下单失败"
+  }
+}
+
+async function runPreview() {
+  error.value = ""
+  if (!account.value) return
+  try {
+    preview.value = await store.previewOrder({
+      client_request_id: `preview-${Date.now()}`,
+      account_id: account.value.account_id,
+      market: account.value.market,
+      symbol: form.symbol.trim().toUpperCase(),
+      side: form.side,
+      order_type: form.order_type,
+      quantity: form.quantity,
+      ...(form.order_type === "LIMIT" ? { limit_price: form.limit_price } : {}),
+      ...(form.previous_close ? { previous_close: form.previous_close } : {}),
+    })
+  } catch (caught) {
+    preview.value = null
+    error.value = caught instanceof Error ? caught.message : "预检失败"
   }
 }
 
@@ -112,9 +142,27 @@ onMounted(() => store.loadTrading())
           限价<input v-model="form.limit_price" class="input mono" type="number" min="0.01" step="0.01" />
         </label>
         <label>数量<input v-model="form.quantity" class="input mono" type="number" min="0.0001" /></label>
+        <label v-if="account?.market === 'CN'">前收盘价（涨跌停检查）<input v-model="form.previous_close" class="input mono" type="number" min="0.01" /></label>
+        <button class="button" style="width:100%;margin-top:8px" @click="runPreview">规则预检</button>
         <button class="button primary submit-order" @click="submit">
           {{ form.side === "BUY" ? "提交买单" : "提交卖单" }}
         </button>
+      </article>
+
+      <article class="card policy-preview">
+        <h2>规则预检</h2>
+        <div v-if="preview" class="preview-summary">
+          <span :class="preview.accepted ? 'positive' : 'danger'">{{ preview.accepted ? "可以下单" : "禁止下单" }}</span>
+          <p>预计成交价 <b>{{ preview.estimated_price }}</b></p>
+          <p>预计费用 <b>{{ preview.estimated_fees.total_fee }}</b></p>
+          <p>预计冻结 <b>{{ preview.estimated_frozen_cash }}</b></p>
+          <ul class="policy-checks">
+            <li v-for="item in preview.checks" :key="item.rule_id" :class="item.status === 'FAIL' ? 'danger' : item.status === 'SKIP' ? 'warning' : 'positive'">
+              {{ item.status }} · {{ item.message }} <small>{{ item.code }}</small>
+            </li>
+          </ul>
+        </div>
+        <div v-else class="empty">填写订单后执行规则预检</div>
       </article>
 
       <article class="card quote-card">
@@ -148,10 +196,10 @@ onMounted(() => store.loadTrading())
       </div>
 
       <table v-if="activeTab === 'positions'">
-        <thead><tr><th>标的</th><th>数量</th><th>可用</th><th>成本</th><th>最新价</th><th>浮动盈亏</th><th>已实现盈亏</th></tr></thead>
+        <thead><tr><th>标的</th><th>数量</th><th>可用</th><th>当日未结算</th><th>成本</th><th>最新价</th><th>浮动盈亏</th><th>已实现盈亏</th></tr></thead>
         <tbody>
           <tr v-for="item in positions" :key="`${item.market}:${item.symbol}`">
-            <td class="mono">{{ item.symbol }}</td><td>{{ item.quantity }}</td><td>{{ item.available_quantity }}</td>
+            <td class="mono">{{ item.symbol }}</td><td>{{ item.quantity }}</td><td>{{ item.available_quantity }}</td><td>{{ item.unsettled_quantity }}</td>
             <td>{{ item.average_cost }}</td><td>{{ item.latest_price ?? "--" }}</td>
             <td :class="Number(item.unrealized_pnl) >= 0 ? 'positive' : 'danger'">{{ item.unrealized_pnl }}</td>
             <td>{{ item.realized_pnl }}</td>
@@ -172,11 +220,11 @@ onMounted(() => store.loadTrading())
       </table>
 
       <table v-else>
-        <thead><tr><th>时间</th><th>标的</th><th>方向</th><th>数量</th><th>成交价</th><th>行情源</th></tr></thead>
+        <thead><tr><th>时间</th><th>标的</th><th>方向</th><th>数量</th><th>原始价</th><th>成交价</th><th>费用</th><th>行情源</th></tr></thead>
         <tbody>
           <tr v-for="item in fills" :key="item.fill_id">
             <td>{{ new Date(item.created_at).toLocaleString() }}</td><td class="mono">{{ item.symbol }}</td>
-            <td>{{ item.side }}</td><td>{{ item.quantity }}</td><td>{{ item.price }}</td><td class="mono">{{ item.source_id }}</td>
+            <td>{{ item.side }}</td><td>{{ item.quantity }}</td><td>{{ item.raw_price }}</td><td>{{ item.price }}</td><td>{{ item.total_fee }}</td><td class="mono">{{ item.source_id }}</td>
           </tr>
         </tbody>
       </table>

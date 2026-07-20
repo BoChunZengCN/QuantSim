@@ -12,6 +12,8 @@ import type {
 } from "../api/types"
 import type {
   SubmitOrderPayload,
+  OrderPreview,
+  TradingPolicy,
   TradingAccount,
   TradingFill,
   TradingOrder,
@@ -43,6 +45,9 @@ export const usePlatformStore = defineStore("platform", {
     tradingFills: [] as TradingFill[],
     tradingPositions: [] as TradingPosition[],
     selectedTradingAccountId: "",
+    tradingPolicy: null as TradingPolicy | null,
+    tradingPolicyAudits: [] as Record<string, unknown>[],
+    tradingRejections: [] as Record<string, unknown>[],
   }),
   getters: {
     runningSources: (state) => state.sources.filter((source) => source.state === "running").length,
@@ -74,12 +79,18 @@ export const usePlatformStore = defineStore("platform", {
         this.latest[`${envelope.data.market}:${envelope.data.symbol}`] = envelope.data
       }
       if (
-        ["order_updated", "fill_created", "account_updated", "position_updated"].includes(
-          envelope.type,
-        )
+        [
+          "order_updated",
+          "fill_created",
+          "account_updated",
+          "position_updated",
+          "order_rejected",
+          "settlement_rolled",
+        ].includes(envelope.type)
       ) {
         void this.loadTrading()
       }
+      if (envelope.type === "trading_config_updated") void this.loadTradingPolicy()
     },
     connect() {
       if (this.socket?.readyState === WebSocket.OPEN) return
@@ -205,6 +216,40 @@ export const usePlatformStore = defineStore("platform", {
     async cancelOrder(orderId: string) {
       await this.request<TradingOrder>(`/api/trading/orders/${orderId}/cancel`, {
         method: "POST",
+      })
+      await this.loadTrading()
+    },
+    async previewOrder(payload: Record<string, unknown>) {
+      return this.request<OrderPreview>("/api/trading/orders/preview", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      })
+    },
+    async loadTradingPolicy() {
+      const [policy, audits, rejections] = await Promise.all([
+        this.request<TradingPolicy>("/api/trading/config"),
+        this.request<Record<string, unknown>[]>("/api/trading/config/audit"),
+        this.request<Record<string, unknown>[]>("/api/trading/rejections"),
+      ])
+      this.tradingPolicy = policy
+      this.tradingPolicyAudits = audits
+      this.tradingRejections = rejections
+    },
+    async saveTradingPolicy(market: string, changes: Record<string, unknown>) {
+      await this.request(`/api/trading/config/markets/${market}`, {
+        method: "PATCH",
+        body: JSON.stringify(changes),
+      })
+      await this.loadTradingPolicy()
+    },
+    async rolloverSettlement(market: string, settlementDate: string) {
+      await this.request("/api/trading/settlement/rollover", {
+        method: "POST",
+        body: JSON.stringify({
+          market,
+          settlement_date: settlementDate,
+          request_id: `${Date.now()}-${Math.random()}`,
+        }),
       })
       await this.loadTrading()
     },
