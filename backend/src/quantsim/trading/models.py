@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
 
@@ -153,14 +153,21 @@ class Position(BaseModel):
     symbol: str
     quantity: Decimal = Decimal("0")
     frozen_quantity: Decimal = Decimal("0")
+    unsettled_quantity: Decimal = Decimal("0")
     average_cost: Decimal = Decimal("0")
     latest_price: Decimal | None = None
     realized_pnl: Decimal = Decimal("0")
+    last_settlement_date: date | None = None
 
     @computed_field
     @property
     def available_quantity(self) -> Decimal:
-        return self.quantity - self.frozen_quantity
+        return self.quantity - self.frozen_quantity - self.unsettled_quantity
+
+    @computed_field
+    @property
+    def settled_quantity(self) -> Decimal:
+        return self.quantity - self.unsettled_quantity
 
     @computed_field
     @property

@@ -13,3 +13,4 @@ class InMemoryTradingRepository:
         self.ledger: list[LedgerEntry] = []
         self.quotes: dict[tuple[str, str], object] = {}
         self.request_ids: dict[str, str] = {}
+        self.rollover_results: dict[str, list[Position]] = {}

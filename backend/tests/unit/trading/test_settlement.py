@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pytest
@@ -61,3 +61,41 @@ async def test_partial_then_full_fill_updates_cash_position_and_source() -> None
     assert position.quantity == Decimal("10")
     assert position.average_cost == Decimal("100")
     assert [fill.source_id for fill in fills] == ["primary-a", "backup-b"]
+
+
+@pytest.mark.asyncio
+async def test_cn_buy_is_unsettled_until_idempotent_rollover() -> None:
+    repository = InMemoryTradingRepository()
+    service = TradingService(repository)
+    order = await service.submit_order(
+        SubmitOrder(
+            client_request_id="cn-buy",
+            account_id="paper-cny",
+            market=Market.CN,
+            symbol="600000",
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            quantity=Decimal("100"),
+            limit_price=Decimal("10"),
+        ),
+        now=NOW,
+    )
+    cn_quote = quote("cn-source", 1, "100").model_copy(
+        update={"market": "CN", "symbol": "600000", "ask_price": Decimal("10")}
+    )
+    await service.process_quote(cn_quote)
+
+    position = service.get_position("paper-cny", Market.CN, "600000")
+    assert service.get_order(order.order_id).status is OrderStatus.FILLED
+    assert position.unsettled_quantity == 100
+    assert position.available_quantity == 0
+
+    changed = await service.rollover(
+        Market.CN, date(2026, 7, 21), request_id="rollover-1"
+    )
+    repeated = await service.rollover(
+        Market.CN, date(2026, 7, 21), request_id="rollover-1"
+    )
+
+    assert changed == repeated
+    assert changed[0].available_quantity == 100

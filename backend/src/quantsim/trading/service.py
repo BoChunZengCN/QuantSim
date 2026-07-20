@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from uuid import uuid4
 
@@ -28,6 +28,7 @@ from quantsim.trading.models import (
 from quantsim.trading.repository import InMemoryTradingRepository
 from quantsim.trading.matching import MatchingEngine
 from quantsim.trading.events import InMemoryTradingEventBus
+from quantsim.trading.policies import rollover_position
 
 
 class TradingService:
@@ -310,6 +311,8 @@ class TradingService:
                 "quantity": new_quantity,
                 "average_cost": total_cost / new_quantity,
                 "latest_price": price,
+                "unsettled_quantity": position.unsettled_quantity
+                + (quantity if order.market is Market.CN else Decimal("0")),
             }
         )
 
@@ -350,3 +353,19 @@ class TradingService:
             return self.repository.quotes[(market.value, symbol.strip().upper())]
         except KeyError as error:
             raise QuoteUnavailable(f"{market}:{symbol}") from error
+
+    async def rollover(
+        self, market: Market, settlement_date: date, *, request_id: str
+    ) -> list[Position]:
+        async with self.repository.lock:
+            if request_id in self.repository.rollover_results:
+                return self.repository.rollover_results[request_id]
+            changed: list[Position] = []
+            for key, position in tuple(self.repository.positions.items()):
+                if position.market is market and position.unsettled_quantity:
+                    rolled = rollover_position(position, settlement_date)
+                    self.repository.positions[key] = rolled
+                    changed.append(rolled)
+                    self.events.publish("position_updated", rolled)
+            self.repository.rollover_results[request_id] = changed
+            return changed
