@@ -31,3 +31,33 @@ test("operator configures multi-source routing", async ({ page }) => {
   await page.getByLabel("窗口秒数").fill("600")
   await page.getByRole("button", { name: "保存并立即生效" }).click()
 })
+
+test("operator uses USD and RMB simulated trading accounts", async ({ page }) => {
+  const sourceId = `trade-sim-${Date.now()}`
+  await page.request.post("/api/sources", {
+    data: { id: sourceId, name: "Trading Simulator", market: "US", seed: 17 },
+  })
+  await page.request.post(`/api/sources/${sourceId}/subscriptions`, {
+    data: { symbol: "AAPL" },
+  })
+  await page.request.put("/api/routing/US/AAPL/primary", {
+    data: { source_id: sourceId },
+  })
+  await page.request.post(`/api/sources/${sourceId}/actions/start`)
+
+  await page.goto("/trading")
+  await expect(page.getByText("仅模拟交易")).toBeVisible()
+  await expect(page.getByRole("option", { name: /USD/ })).toBeAttached()
+  await expect(page.getByRole("option", { name: /RMB/ })).toBeAttached()
+  await expect(page.getByText("AAPL")).toBeVisible()
+
+  await page.getByLabel("订单类型").selectOption("MARKET")
+  await page.getByLabel("数量").fill("1")
+  await expect(page.locator(".quote-grid div").nth(1).locator("strong")).not.toHaveText(
+    "--",
+    { timeout: 10_000 },
+  )
+  await page.getByRole("button", { name: "提交买单" }).click()
+  await page.getByRole("button", { name: "成交" }).click()
+  await expect(page.locator("tbody tr")).toHaveCount(1, { timeout: 10_000 })
+})

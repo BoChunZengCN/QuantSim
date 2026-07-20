@@ -14,6 +14,9 @@ and does not execute trades.
 - Vue 3 可操作 Web 页面。
 - 多源质量评分、中位数基准与指定基准源。
 - 主备路由、配置化自动切换和无备源暂停。
+- USD 美股与 CNY/RMB A 股模拟账户。
+- 市价/限价下单、部分成交、撤单、资金冻结和持仓结算。
+- 行情路由驱动的模拟撮合与可操作交易工作台。
 
 ## 使用 Docker Compose
 
@@ -71,3 +74,6 @@ Docker 可用后，运行 `cd e2e && pnpm test` 执行完整操作路径验收�
 
 第二阶段使用说明见 `docs/multi-source-routing.md`。设计、实施计划和扩展说明位于
 `docs/`。
+
+第三阶段模拟交易说明见 `docs/simulated-trading.md`。所有交易均为本地模拟，
+不会连接券商或发送真实订单。
