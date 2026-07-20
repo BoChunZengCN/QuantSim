@@ -39,3 +39,12 @@ class OrderNotCancellable(TradingError):
 
 class DuplicateRequest(TradingError):
     code = "DUPLICATE_REQUEST"
+
+
+class OrderPolicyRejected(TradingError):
+    code = "ORDER_POLICY_REJECTED"
+    status_code = 422
+
+    def __init__(self, checks: list[object]) -> None:
+        self.checks = checks
+        super().__init__("order rejected by trading policy")

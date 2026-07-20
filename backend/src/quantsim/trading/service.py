@@ -3,7 +3,9 @@ from decimal import Decimal
 from uuid import uuid4
 
 from quantsim.market_data.models import QuoteEvent
-from quantsim.trading.costs import CostCalculator
+from pydantic import BaseModel, ConfigDict
+
+from quantsim.trading.costs import CostCalculator, FeeBreakdown
 from quantsim.trading.errors import (
     AccountMarketMismatch,
     AccountNotFound,
@@ -12,6 +14,7 @@ from quantsim.trading.errors import (
     InsufficientPosition,
     OrderNotCancellable,
     OrderNotFound,
+    OrderPolicyRejected,
     QuoteUnavailable,
 )
 from quantsim.trading.models import (
@@ -29,8 +32,42 @@ from quantsim.trading.models import (
 from quantsim.trading.repository import InMemoryTradingRepository
 from quantsim.trading.matching import MatchingEngine
 from quantsim.trading.events import InMemoryTradingEventBus
-from quantsim.trading.policies import rollover_position
+from quantsim.trading.policies import (
+    OrderPolicyContext,
+    PolicyCheck,
+    PolicyStatus,
+    evaluate_market_rules,
+    rollover_position,
+)
 from quantsim.trading.policy_config import TradingPolicyRegistry
+from quantsim.trading.risk import RiskContext, evaluate_risk
+
+
+class OrderPreview(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    accepted: bool
+    checks: list[PolicyCheck]
+    estimated_price: Decimal
+    estimated_fees: FeeBreakdown
+    estimated_frozen_cash: Decimal
+    config_version: int
+
+    @property
+    def failed_checks(self) -> list[PolicyCheck]:
+        return [item for item in self.checks if item.status is PolicyStatus.FAIL]
+
+
+class RejectedOrderAudit(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    client_request_id: str
+    account_id: str
+    market: Market
+    symbol: str
+    checks: list[PolicyCheck]
+    config_version: int
+    rejected_at: datetime
 
 
 class TradingService:
@@ -95,6 +132,88 @@ class TradingService:
         except KeyError as error:
             raise AccountNotFound(account_id) from error
 
+    def preview_order(self, command: SubmitOrder) -> OrderPreview:
+        account = self.get_account(command.account_id)
+        if account.market is not command.market:
+            raise AccountMarketMismatch(
+                f"{account.account_id} cannot trade {command.market}"
+            )
+        config = self.policies.effective(command.market)
+        if command.order_type is OrderType.LIMIT:
+            assert command.limit_price is not None
+            raw_price = command.limit_price
+        else:
+            quote = self.repository.quotes.get((command.market.value, command.symbol))
+            if quote is None:
+                raise QuoteUnavailable(f"{command.market}:{command.symbol}")
+            raw_price = (
+                quote.ask_price
+                if command.side is OrderSide.BUY
+                else quote.bid_price
+            )
+        estimated_price = self.costs.execution_price(raw_price, command.side, config)
+        if command.limit_price is not None:
+            estimated_price = (
+                min(estimated_price, command.limit_price)
+                if command.side is OrderSide.BUY
+                else max(estimated_price, command.limit_price)
+            )
+        fees = self.costs.fees(
+            command.market,
+            command.side,
+            command.quantity,
+            estimated_price,
+            config,
+        )
+        key = (command.account_id, command.market.value, command.symbol)
+        position = self.repository.positions.get(key)
+        market_checks = evaluate_market_rules(
+            OrderPolicyContext(
+                command=command,
+                position=position,
+                estimated_price=estimated_price,
+                previous_close=command.previous_close,
+                config=config,
+            )
+        )
+        account_positions = [
+            item
+            for item in self.repository.positions.values()
+            if item.account_id == command.account_id
+        ]
+        position_values = {
+            item.symbol: (item.latest_price or item.average_cost) * item.quantity
+            for item in account_positions
+        }
+        current_total = sum(position_values.values(), Decimal("0"))
+        total_equity = account.cash_balance + current_total
+        notional = estimated_price * command.quantity
+        risk_checks = evaluate_risk(
+            RiskContext(
+                side=command.side,
+                order_notional=notional,
+                current_symbol_value=position_values.get(command.symbol, Decimal("0")),
+                current_total_position_value=current_total,
+                cash_balance=account.cash_balance,
+                total_equity=total_equity,
+                estimated_fees=fees.total_fee,
+                config=config,
+            )
+        )
+        checks = market_checks + risk_checks
+        return OrderPreview(
+            accepted=all(item.status is not PolicyStatus.FAIL for item in checks),
+            checks=checks,
+            estimated_price=estimated_price,
+            estimated_fees=fees,
+            estimated_frozen_cash=(
+                notional + fees.total_fee
+                if command.side is OrderSide.BUY
+                else Decimal("0")
+            ),
+            config_version=self.policies.version,
+        )
+
     async def submit_order(
         self, command: SubmitOrder, *, now: datetime | None = None
     ) -> Order:
@@ -107,19 +226,24 @@ class TradingService:
                 raise AccountMarketMismatch(
                     f"{account.account_id} cannot trade {command.market}"
                 )
+            preview = self.preview_order(command)
+            if not preview.accepted:
+                audit = RejectedOrderAudit(
+                    client_request_id=command.client_request_id,
+                    account_id=command.account_id,
+                    market=command.market,
+                    symbol=command.symbol,
+                    checks=preview.failed_checks,
+                    config_version=preview.config_version,
+                    rejected_at=timestamp,
+                )
+                self.repository.rejections.append(audit)
+                self.events.publish("order_rejected", audit)
+                raise OrderPolicyRejected(preview.failed_checks)
             frozen_cash = Decimal("0")
             frozen_position: Position | None = None
             if command.side is OrderSide.BUY:
-                if command.order_type is OrderType.LIMIT:
-                    assert command.limit_price is not None
-                    frozen_cash = command.limit_price * command.quantity
-                else:
-                    quote = self.repository.quotes.get(
-                        (command.market.value, command.symbol)
-                    )
-                    if quote is None:
-                        raise QuoteUnavailable(f"{command.market}:{command.symbol}")
-                    frozen_cash = quote.ask_price * command.quantity * Decimal("1.02")
+                frozen_cash = preview.estimated_frozen_cash
                 if frozen_cash > account.available_cash:
                     raise InsufficientCash(command.account_id)
             else:
@@ -146,7 +270,9 @@ class TradingService:
                 limit_price=command.limit_price,
                 created_at=timestamp,
                 updated_at=timestamp,
-                config_version=self.policies.version,
+                config_version=preview.config_version,
+                estimated_fees=preview.estimated_fees.total_fee,
+                reserved_cash=frozen_cash,
             ).open(timestamp)
             if frozen_cash:
                 self.repository.accounts[account.account_id] = account.model_copy(
@@ -188,13 +314,8 @@ class TradingService:
                 raise OrderNotCancellable(order_id)
             account = self.get_account(order.account_id)
             if order.side is OrderSide.BUY:
-                release_price = order.limit_price
-                if release_price is None:
-                    quote = self.repository.quotes[(order.market.value, order.symbol)]
-                    release_price = quote.ask_price * Decimal("1.02")
-                release = release_price * order.remaining_quantity
                 self.repository.accounts[account.account_id] = account.model_copy(
-                    update={"frozen_cash": account.frozen_cash - release}
+                    update={"frozen_cash": account.frozen_cash - order.reserved_cash}
                 )
             else:
                 key = (order.account_id, order.market.value, order.symbol)
@@ -268,6 +389,15 @@ class TradingService:
                 updated_order = order.apply_fill(
                     match.quantity, execution_price, quote.received_timestamp
                 )
+                execution_cost = execution_price * match.quantity + fees.total_fee
+                reservation_used = (
+                    order.reserved_cash
+                    if updated_order.status is OrderStatus.FILLED
+                    else min(order.reserved_cash, execution_cost)
+                )
+                updated_order = updated_order.model_copy(
+                    update={"reserved_cash": order.reserved_cash - reservation_used}
+                )
                 fill = Fill(
                     fill_id=str(uuid4()),
                     order_id=order.order_id,
@@ -290,16 +420,12 @@ class TradingService:
                     created_at=quote.received_timestamp,
                 )
                 if order.side is OrderSide.BUY:
-                    reserved_price = order.limit_price or (
-                        quote.ask_price * Decimal("1.02")
-                    )
                     self.repository.accounts[account.account_id] = account.model_copy(
                         update={
                             "cash_balance": account.cash_balance
                             - execution_price * match.quantity
                             - fees.total_fee,
-                            "frozen_cash": account.frozen_cash
-                            - reserved_price * match.quantity,
+                            "frozen_cash": account.frozen_cash - reservation_used,
                         }
                     )
                     self._apply_buy_fill(order, match.quantity, execution_price)
@@ -369,6 +495,9 @@ class TradingService:
 
     def list_fills(self) -> list[Fill]:
         return list(self.repository.fills)
+
+    def list_rejections(self) -> list[RejectedOrderAudit]:
+        return list(self.repository.rejections)
 
     def list_positions(self) -> list[Position]:
         return list(self.repository.positions.values())

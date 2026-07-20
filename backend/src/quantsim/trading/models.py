@@ -217,6 +217,7 @@ class SubmitOrder(BaseModel):
     order_type: OrderType
     quantity: Decimal = Field(gt=0)
     limit_price: Decimal | None = Field(default=None, gt=0)
+    previous_close: Decimal | None = Field(default=None, gt=0)
 
     @field_validator("symbol")
     @classmethod

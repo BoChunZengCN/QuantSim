@@ -53,7 +53,7 @@ async def test_limit_buy_freezes_cash_and_cancel_releases_it() -> None:
     order = await trading.submit_order(limit_buy(), now=NOW)
 
     assert order.status is OrderStatus.OPEN
-    assert trading.get_account("paper-usd").frozen_cash == Decimal("1000")
+    assert trading.get_account("paper-usd").frozen_cash == Decimal("1001")
 
     cancelled = await trading.cancel_order(order.order_id, now=NOW)
 
@@ -74,8 +74,23 @@ async def test_cn_order_rejects_usd_account_without_mutation() -> None:
 
 @pytest.mark.asyncio
 async def test_insufficient_cash_rejects_order() -> None:
+    trading = service()
+    account = trading.get_account("paper-usd")
+    trading.repository.accounts["paper-usd"] = account.model_copy(
+        update={"cash_balance": Decimal("100")}
+    )
+    trading.policies.update_market(
+        Market.US,
+        {
+            "order_notional_enabled": False,
+            "symbol_position_enabled": False,
+            "total_exposure_enabled": False,
+            "cash_buffer_enabled": False,
+        },
+    )
+
     with pytest.raises(InsufficientCash):
-        await service().submit_order(limit_buy(quantity="2000", price="100"), now=NOW)
+        await trading.submit_order(limit_buy(quantity="2", price="100"), now=NOW)
 
 
 @pytest.mark.asyncio
