@@ -13,6 +13,7 @@ from quantsim.trading.models import (
     OrderSide,
     OrderStatus,
     OrderType,
+    Position,
     SubmitOrder,
 )
 from quantsim.trading.repository import InMemoryTradingRepository
@@ -84,3 +85,35 @@ async def test_client_request_id_is_idempotent() -> None:
 
     with pytest.raises(DuplicateRequest):
         await trading.submit_order(limit_buy(), now=NOW)
+
+
+@pytest.mark.asyncio
+async def test_sell_order_freezes_position_and_cancel_releases_it() -> None:
+    trading = service()
+    key = ("paper-usd", "US", "AAPL")
+    trading.repository.positions[key] = Position(
+        account_id="paper-usd",
+        market=Market.US,
+        symbol="AAPL",
+        quantity=Decimal("10"),
+        average_cost=Decimal("90"),
+    )
+    order = await trading.submit_order(
+        SubmitOrder(
+            client_request_id="sell-1",
+            account_id="paper-usd",
+            market=Market.US,
+            symbol="AAPL",
+            side=OrderSide.SELL,
+            order_type=OrderType.LIMIT,
+            quantity=Decimal("4"),
+            limit_price=Decimal("110"),
+        ),
+        now=NOW,
+    )
+
+    assert trading.get_position("paper-usd", Market.US, "AAPL").frozen_quantity == 4
+
+    await trading.cancel_order(order.order_id, now=NOW)
+
+    assert trading.get_position("paper-usd", Market.US, "AAPL").frozen_quantity == 0

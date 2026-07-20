@@ -2,11 +2,13 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import uuid4
 
+from quantsim.market_data.models import QuoteEvent
 from quantsim.trading.errors import (
     AccountMarketMismatch,
     AccountNotFound,
     DuplicateRequest,
     InsufficientCash,
+    InsufficientPosition,
     OrderNotCancellable,
     OrderNotFound,
     QuoteUnavailable,
@@ -19,9 +21,12 @@ from quantsim.trading.models import (
     OrderSide,
     OrderStatus,
     OrderType,
+    Fill,
+    Position,
     SubmitOrder,
 )
 from quantsim.trading.repository import InMemoryTradingRepository
+from quantsim.trading.matching import MatchingEngine
 
 
 class TradingService:
@@ -91,6 +96,7 @@ class TradingService:
                     f"{account.account_id} cannot trade {command.market}"
                 )
             frozen_cash = Decimal("0")
+            frozen_position: Position | None = None
             if command.side is OrderSide.BUY:
                 if command.order_type is OrderType.LIMIT:
                     assert command.limit_price is not None
@@ -104,6 +110,18 @@ class TradingService:
                     frozen_cash = quote.ask_price * command.quantity * Decimal("1.02")
                 if frozen_cash > account.available_cash:
                     raise InsufficientCash(command.account_id)
+            else:
+                position_key = (
+                    command.account_id,
+                    command.market.value,
+                    command.symbol,
+                )
+                frozen_position = self.repository.positions.get(position_key)
+                if (
+                    frozen_position is None
+                    or command.quantity > frozen_position.available_quantity
+                ):
+                    raise InsufficientPosition(command.account_id)
             order = Order(
                 order_id=str(uuid4()),
                 client_request_id=command.client_request_id,
@@ -120,6 +138,18 @@ class TradingService:
             if frozen_cash:
                 self.repository.accounts[account.account_id] = account.model_copy(
                     update={"frozen_cash": account.frozen_cash + frozen_cash}
+                )
+            if frozen_position is not None:
+                position_key = (
+                    command.account_id,
+                    command.market.value,
+                    command.symbol,
+                )
+                self.repository.positions[position_key] = frozen_position.model_copy(
+                    update={
+                        "frozen_quantity": frozen_position.frozen_quantity
+                        + command.quantity
+                    }
                 )
             self.repository.orders[order.order_id] = order
             self.repository.request_ids[command.client_request_id] = order.order_id
@@ -149,6 +179,15 @@ class TradingService:
                 self.repository.accounts[account.account_id] = account.model_copy(
                     update={"frozen_cash": account.frozen_cash - release}
                 )
+            else:
+                key = (order.account_id, order.market.value, order.symbol)
+                position = self.repository.positions[key]
+                self.repository.positions[key] = position.model_copy(
+                    update={
+                        "frozen_quantity": position.frozen_quantity
+                        - order.remaining_quantity
+                    }
+                )
             cancelled = order.cancel(timestamp)
             self.repository.orders[order_id] = cancelled
             return cancelled
@@ -161,3 +200,115 @@ class TradingService:
             return self.repository.orders[order_id]
         except KeyError as error:
             raise OrderNotFound(order_id) from error
+
+    async def process_quote(self, quote: QuoteEvent) -> list[Fill]:
+        async with self.repository.lock:
+            self.repository.quotes[(quote.market, quote.symbol)] = quote
+            for key, position in tuple(self.repository.positions.items()):
+                if key[1:] == (quote.market, quote.symbol):
+                    midpoint = (quote.bid_price + quote.ask_price) / 2
+                    self.repository.positions[key] = position.model_copy(
+                        update={"latest_price": midpoint}
+                    )
+            eligible = [
+                order
+                for order in self.repository.orders.values()
+                if order.market.value == quote.market and order.symbol == quote.symbol
+            ]
+            matches = MatchingEngine().match(quote, eligible)
+            created: list[Fill] = []
+            for match in matches:
+                order = self.repository.orders[match.order_id]
+                account = self.repository.accounts[order.account_id]
+                updated_order = order.apply_fill(
+                    match.quantity, match.price, quote.received_timestamp
+                )
+                fill = Fill(
+                    fill_id=str(uuid4()),
+                    order_id=order.order_id,
+                    account_id=order.account_id,
+                    market=order.market,
+                    symbol=order.symbol,
+                    side=order.side,
+                    quantity=match.quantity,
+                    price=match.price,
+                    source_id=quote.source_id,
+                    source_timestamp=quote.source_timestamp,
+                    received_timestamp=quote.received_timestamp,
+                    created_at=quote.received_timestamp,
+                )
+                if order.side is OrderSide.BUY:
+                    reserved_price = order.limit_price or (
+                        quote.ask_price * Decimal("1.02")
+                    )
+                    self.repository.accounts[account.account_id] = account.model_copy(
+                        update={
+                            "cash_balance": account.cash_balance
+                            - match.price * match.quantity,
+                            "frozen_cash": account.frozen_cash
+                            - reserved_price * match.quantity,
+                        }
+                    )
+                    self._apply_buy_fill(order, match.quantity, match.price)
+                else:
+                    self._apply_sell_fill(order, match.quantity, match.price)
+                    self.repository.accounts[account.account_id] = account.model_copy(
+                        update={
+                            "cash_balance": account.cash_balance
+                            + match.price * match.quantity
+                        }
+                    )
+                self.repository.orders[order.order_id] = updated_order
+                self.repository.fills.append(fill)
+                created.append(fill)
+            return created
+
+    def _apply_buy_fill(
+        self, order: Order, quantity: Decimal, price: Decimal
+    ) -> None:
+        key = (order.account_id, order.market.value, order.symbol)
+        position = self.repository.positions.get(
+            key,
+            Position(account_id=order.account_id, market=order.market, symbol=order.symbol),
+        )
+        total_cost = position.average_cost * position.quantity + price * quantity
+        new_quantity = position.quantity + quantity
+        self.repository.positions[key] = position.model_copy(
+            update={
+                "quantity": new_quantity,
+                "average_cost": total_cost / new_quantity,
+                "latest_price": price,
+            }
+        )
+
+    def _apply_sell_fill(
+        self, order: Order, quantity: Decimal, price: Decimal
+    ) -> None:
+        key = (order.account_id, order.market.value, order.symbol)
+        position = self.repository.positions[key]
+        new_quantity = position.quantity - quantity
+        self.repository.positions[key] = position.model_copy(
+            update={
+                "quantity": new_quantity,
+                "frozen_quantity": position.frozen_quantity - quantity,
+                "average_cost": position.average_cost
+                if new_quantity
+                else Decimal("0"),
+                "latest_price": price,
+                "realized_pnl": position.realized_pnl
+                + (price - position.average_cost) * quantity,
+            }
+        )
+
+    def list_fills(self) -> list[Fill]:
+        return list(self.repository.fills)
+
+    def list_positions(self) -> list[Position]:
+        return list(self.repository.positions.values())
+
+    def get_position(
+        self, account_id: str, market: Market, symbol: str
+    ) -> Position:
+        return self.repository.positions[
+            (account_id, market.value, symbol.strip().upper())
+        ]
