@@ -53,6 +53,9 @@ class Order(BaseModel):
     updated_at: datetime
     ended_at: datetime | None = None
     reason: str | None = None
+    config_version: int = Field(default=1, ge=1)
+    estimated_fees: Decimal = Field(default=Decimal("0"), ge=0)
+    reserved_cash: Decimal = Field(default=Decimal("0"), ge=0)
 
     @field_validator("symbol")
     @classmethod
@@ -139,6 +142,13 @@ class Fill(BaseModel):
     side: OrderSide
     quantity: Decimal
     price: Decimal
+    raw_price: Decimal
+    slippage_bps: Decimal = Decimal("0")
+    commission: Decimal = Decimal("0")
+    stamp_duty: Decimal = Decimal("0")
+    transfer_fee: Decimal = Decimal("0")
+    total_fee: Decimal = Decimal("0")
+    config_version: int = 1
     source_id: str
     source_timestamp: datetime
     received_timestamp: datetime

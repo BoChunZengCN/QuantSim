@@ -56,11 +56,13 @@ async def test_partial_then_full_fill_updates_cash_position_and_source() -> None
     position = service.get_position("paper-usd", Market.US, "AAPL")
     fills = service.list_fills()
     assert service.get_order(order.order_id).status is OrderStatus.FILLED
-    assert account.cash_balance == Decimal("99000")
+    assert account.cash_balance == Decimal("98997.80")
     assert account.frozen_cash == Decimal("0")
     assert position.quantity == Decimal("10")
-    assert position.average_cost == Decimal("100")
+    assert position.average_cost == Decimal("100.02")
     assert [fill.source_id for fill in fills] == ["primary-a", "backup-b"]
+    assert sum(fill.total_fee for fill in fills) == Decimal("2.00")
+    assert all(fill.config_version == 1 for fill in fills)
 
 
 @pytest.mark.asyncio

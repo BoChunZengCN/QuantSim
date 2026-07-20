@@ -3,6 +3,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 from quantsim.market_data.models import QuoteEvent
+from quantsim.trading.costs import CostCalculator
 from quantsim.trading.errors import (
     AccountMarketMismatch,
     AccountNotFound,
@@ -29,6 +30,7 @@ from quantsim.trading.repository import InMemoryTradingRepository
 from quantsim.trading.matching import MatchingEngine
 from quantsim.trading.events import InMemoryTradingEventBus
 from quantsim.trading.policies import rollover_position
+from quantsim.trading.policy_config import TradingPolicyRegistry
 
 
 class TradingService:
@@ -36,9 +38,12 @@ class TradingService:
         self,
         repository: InMemoryTradingRepository,
         events: InMemoryTradingEventBus | None = None,
+        policies: TradingPolicyRegistry | None = None,
     ) -> None:
         self.repository = repository
         self.events = events or InMemoryTradingEventBus()
+        self.policies = policies or TradingPolicyRegistry()
+        self.costs = CostCalculator()
         self._bootstrap()
 
     def _bootstrap(self) -> None:
@@ -141,6 +146,7 @@ class TradingService:
                 limit_price=command.limit_price,
                 created_at=timestamp,
                 updated_at=timestamp,
+                config_version=self.policies.version,
             ).open(timestamp)
             if frozen_cash:
                 self.repository.accounts[account.account_id] = account.model_copy(
@@ -242,8 +248,25 @@ class TradingService:
             for match in matches:
                 order = self.repository.orders[match.order_id]
                 account = self.repository.accounts[order.account_id]
+                config = self.policies.snapshot(order.config_version, order.market)
+                execution_price = self.costs.execution_price(
+                    match.price, order.side, config
+                )
+                if order.limit_price is not None:
+                    execution_price = (
+                        min(execution_price, order.limit_price)
+                        if order.side is OrderSide.BUY
+                        else max(execution_price, order.limit_price)
+                    )
+                fees = self.costs.fees(
+                    order.market,
+                    order.side,
+                    match.quantity,
+                    execution_price,
+                    config,
+                )
                 updated_order = order.apply_fill(
-                    match.quantity, match.price, quote.received_timestamp
+                    match.quantity, execution_price, quote.received_timestamp
                 )
                 fill = Fill(
                     fill_id=str(uuid4()),
@@ -253,7 +276,14 @@ class TradingService:
                     symbol=order.symbol,
                     side=order.side,
                     quantity=match.quantity,
-                    price=match.price,
+                    price=execution_price,
+                    raw_price=match.price,
+                    slippage_bps=config.slippage_bps,
+                    commission=fees.commission,
+                    stamp_duty=fees.stamp_duty,
+                    transfer_fee=fees.transfer_fee,
+                    total_fee=fees.total_fee,
+                    config_version=order.config_version,
                     source_id=quote.source_id,
                     source_timestamp=quote.source_timestamp,
                     received_timestamp=quote.received_timestamp,
@@ -266,18 +296,20 @@ class TradingService:
                     self.repository.accounts[account.account_id] = account.model_copy(
                         update={
                             "cash_balance": account.cash_balance
-                            - match.price * match.quantity,
+                            - execution_price * match.quantity
+                            - fees.total_fee,
                             "frozen_cash": account.frozen_cash
                             - reserved_price * match.quantity,
                         }
                     )
-                    self._apply_buy_fill(order, match.quantity, match.price)
+                    self._apply_buy_fill(order, match.quantity, execution_price)
                 else:
-                    self._apply_sell_fill(order, match.quantity, match.price)
+                    self._apply_sell_fill(order, match.quantity, execution_price)
                     self.repository.accounts[account.account_id] = account.model_copy(
                         update={
                             "cash_balance": account.cash_balance
-                            + match.price * match.quantity
+                            + execution_price * match.quantity
+                            - fees.total_fee
                         }
                     )
                 self.repository.orders[order.order_id] = updated_order
