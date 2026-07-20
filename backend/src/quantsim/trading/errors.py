@@ -14,3 +14,28 @@ class AccountNotFound(TradingError):
 
 class AccountMarketMismatch(TradingError):
     code = "ACCOUNT_MARKET_MISMATCH"
+
+
+class InsufficientCash(TradingError):
+    code = "INSUFFICIENT_CASH"
+
+
+class InsufficientPosition(TradingError):
+    code = "INSUFFICIENT_POSITION"
+
+
+class QuoteUnavailable(TradingError):
+    code = "QUOTE_UNAVAILABLE"
+
+
+class OrderNotFound(TradingError):
+    code = "ORDER_NOT_FOUND"
+    status_code = 404
+
+
+class OrderNotCancellable(TradingError):
+    code = "ORDER_NOT_CANCELLABLE"
+
+
+class DuplicateRequest(TradingError):
+    code = "DUPLICATE_REQUEST"

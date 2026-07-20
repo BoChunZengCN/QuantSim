@@ -187,3 +187,29 @@ class TradingEvent(BaseModel):
     event_type: str
     occurred_at: datetime
     data: dict[str, object]
+
+
+class SubmitOrder(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    client_request_id: str = Field(min_length=1)
+    account_id: str = Field(min_length=1)
+    market: Market
+    symbol: str = Field(min_length=1)
+    side: OrderSide
+    order_type: OrderType
+    quantity: Decimal = Field(gt=0)
+    limit_price: Decimal | None = Field(default=None, gt=0)
+
+    @field_validator("symbol")
+    @classmethod
+    def normalize_submit_symbol(cls, value: str) -> str:
+        return value.strip().upper()
+
+    @model_validator(mode="after")
+    def validate_submit_order(self) -> "SubmitOrder":
+        if self.order_type is OrderType.LIMIT and self.limit_price is None:
+            raise ValueError("limit_price is required for LIMIT orders")
+        if self.order_type is OrderType.MARKET and self.limit_price is not None:
+            raise ValueError("limit_price is not allowed for MARKET orders")
+        return self
