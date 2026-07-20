@@ -61,3 +61,21 @@ test("operator uses USD and RMB simulated trading accounts", async ({ page }) =>
   await page.getByRole("button", { name: "成交" }).click()
   await expect(page.locator("tbody tr")).toHaveCount(1, { timeout: 10_000 })
 })
+
+test("operator previews CN rules and configures risk limits", async ({ page }) => {
+  await page.goto("/trading")
+  await page.getByLabel("模拟账户").selectOption("paper-cny")
+  await page.getByLabel("标的代码").fill("600000")
+  await page.getByLabel("数量").fill("150")
+  await page.getByLabel("限价").fill("10")
+  await page.getByLabel("前收盘价（涨跌停检查）").fill("10")
+  await page.getByRole("button", { name: "规则预检" }).click()
+  await expect(page.getByText("CN_BUY_LOT_SIZE")).toBeVisible()
+  await expect(page.getByText("禁止下单")).toBeVisible()
+
+  await page.goto("/trading-policy")
+  await expect(page.getByText(/交易政策配置/)).toBeVisible()
+  await page.getByLabel("单笔最大金额").fill("80000")
+  await page.getByRole("button", { name: "保存并生成新版本" }).click()
+  await expect(page.getByText(/配置已保存/)).toBeVisible()
+})
