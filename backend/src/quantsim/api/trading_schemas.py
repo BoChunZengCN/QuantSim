@@ -1,3 +1,4 @@
+from datetime import date
 from decimal import Decimal
 
 from pydantic import BaseModel, Field
@@ -11,3 +12,9 @@ class TradingAccountCreate(BaseModel):
     market: Market
     currency: Currency
     initial_cash: Decimal = Field(gt=0)
+
+
+class SettlementRollover(BaseModel):
+    market: Market
+    settlement_date: date
+    request_id: str = Field(min_length=1)

@@ -28,6 +28,7 @@ from quantsim.trading.models import (
     Fill,
     Position,
     SubmitOrder,
+    TradingEvent,
 )
 from quantsim.trading.repository import InMemoryTradingRepository
 from quantsim.trading.matching import MatchingEngine
@@ -40,6 +41,7 @@ from quantsim.trading.policies import (
     rollover_position,
 )
 from quantsim.trading.policy_config import TradingPolicyRegistry
+from quantsim.trading.policy_config import TradingConfigAudit
 from quantsim.trading.risk import RiskContext, evaluate_risk
 
 
@@ -529,4 +531,23 @@ class TradingService:
                     changed.append(rolled)
                     self.events.publish("position_updated", rolled)
             self.repository.rollover_results[request_id] = changed
+            self.events.publish(
+                "settlement_rolled",
+                TradingEvent(
+                    event_type="settlement_rolled",
+                    occurred_at=datetime.now(UTC),
+                    data={
+                        "market": market.value,
+                        "settlement_date": settlement_date.isoformat(),
+                        "request_id": request_id,
+                    },
+                ),
+            )
             return changed
+
+    def update_policy(
+        self, market: Market, changes: dict[str, object]
+    ) -> TradingConfigAudit:
+        audit = self.policies.update_market(market, changes)
+        self.events.publish("trading_config_updated", audit)
+        return audit

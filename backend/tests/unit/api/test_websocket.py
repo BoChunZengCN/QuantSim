@@ -62,3 +62,16 @@ def test_websocket_receives_trading_event() -> None:
     assert message["type"] == "order_updated"
     assert message["version"] == 1
     assert message["data"]["status"] == "OPEN"
+
+
+def test_websocket_receives_trading_config_event() -> None:
+    services = create_services()
+    with TestClient(create_app(services=services)) as client:
+        with client.websocket_connect("/ws/events") as websocket:
+            services.trading.update_policy(Market.CN, {"slippage_bps": "5"})
+
+            message = websocket.receive_json()
+
+    assert message["type"] == "trading_config_updated"
+    assert message["version"] == 1
+    assert message["data"]["version"] == 2

@@ -1,8 +1,10 @@
-from fastapi import APIRouter, Depends, status
+from typing import Any
+
+from fastapi import APIRouter, Body, Depends, status
 
 from quantsim.api.dependencies import ApplicationServices
 from quantsim.api.router import services
-from quantsim.api.trading_schemas import TradingAccountCreate
+from quantsim.api.trading_schemas import SettlementRollover, TradingAccountCreate
 from quantsim.trading.models import Market, SubmitOrder
 
 router = APIRouter(prefix="/api/trading", tags=["trading"])
@@ -37,6 +39,14 @@ async def submit_order(
     app: ApplicationServices = Depends(services),
 ) -> object:
     return await app.trading.submit_order(body)
+
+
+@router.post("/orders/preview")
+async def preview_order(
+    body: SubmitOrder,
+    app: ApplicationServices = Depends(services),
+) -> object:
+    return app.trading.preview_order(body)
 
 
 @router.post("/orders/{order_id}/cancel")
@@ -95,3 +105,56 @@ async def latest_trading_quote(
     app: ApplicationServices = Depends(services),
 ) -> object:
     return app.trading.get_quote(market, symbol)
+
+
+@router.post("/settlement/rollover")
+async def rollover_settlement(
+    body: SettlementRollover,
+    app: ApplicationServices = Depends(services),
+) -> list[object]:
+    return await app.trading.rollover(
+        body.market,
+        body.settlement_date,
+        request_id=body.request_id,
+    )
+
+
+@router.get("/config")
+async def trading_config(
+    app: ApplicationServices = Depends(services),
+) -> object:
+    return {
+        "version": app.trading.policies.version,
+        "markets": {
+            market.value: app.trading.policies.effective(market)
+            for market in Market
+        },
+    }
+
+
+@router.patch("/config/markets/{market}")
+async def update_trading_market_config(
+    market: Market,
+    body: dict[str, Any] = Body(...),
+    app: ApplicationServices = Depends(services),
+) -> object:
+    audit = app.trading.update_policy(market, body)
+    return {
+        "version": app.trading.policies.version,
+        "effective": app.trading.policies.effective(market),
+        "audit": audit,
+    }
+
+
+@router.get("/config/audit")
+async def trading_config_audit(
+    app: ApplicationServices = Depends(services),
+) -> list[object]:
+    return app.trading.policies.audits
+
+
+@router.get("/rejections")
+async def trading_rejections(
+    app: ApplicationServices = Depends(services),
+) -> list[object]:
+    return app.trading.list_rejections()
