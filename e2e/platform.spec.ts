@@ -67,7 +67,7 @@ test("operator previews CN rules and configures risk limits", async ({ page }) =
   await page.getByLabel("模拟账户").selectOption("paper-cny")
   await page.getByLabel("标的代码").fill("600000")
   await page.getByLabel("数量").fill("150")
-  await page.getByLabel("限价").fill("10")
+  await page.getByRole("spinbutton", { name: "限价", exact: true }).fill("10")
   await page.getByLabel("前收盘价（涨跌停检查）").fill("10")
   await page.getByRole("button", { name: "规则预检" }).click()
   await expect(page.getByText("CN_BUY_LOT_SIZE")).toBeVisible()
