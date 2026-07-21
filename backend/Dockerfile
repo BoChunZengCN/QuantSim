@@ -6,4 +6,5 @@ RUN pip install --no-cache-dir uv && uv sync --frozen --no-dev
 COPY src ./src
 
 ENV PATH="/app/.venv/bin:$PATH"
+ENV PYTHONPATH="/app/src"
 CMD ["uvicorn", "quantsim.main:app", "--host", "0.0.0.0", "--port", "8000"]
