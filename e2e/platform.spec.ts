@@ -59,6 +59,13 @@ test("operator uses USD and RMB simulated trading accounts", async ({ page }) =>
   )
   await page.getByRole("button", { name: "提交买单" }).click()
   await page.getByRole("button", { name: "成交" }).click()
+  await expect
+    .poll(async () => {
+      const response = await page.request.get("/api/trading/positions")
+      return (await response.json()).length
+    }, { timeout: 10_000 })
+    .toBeGreaterThan(0)
+  await page.reload()
   await expect(page.locator("tbody tr")).toHaveCount(1, { timeout: 10_000 })
 })
 
