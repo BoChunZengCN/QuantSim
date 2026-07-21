@@ -20,33 +20,33 @@ jobs:
           node-version: "24"
           cache: pnpm
           cache-dependency-path: |
-            QuantSim/frontend/pnpm-lock.yaml
-            QuantSim/e2e/pnpm-lock.yaml
+            frontend/pnpm-lock.yaml
+            e2e/pnpm-lock.yaml
       - name: Backend unit checks
-        working-directory: QuantSim/backend
+        working-directory: backend
         run: |
           uv sync --group dev
           uv run ruff check .
           uv run pytest tests/unit -q
       - name: Frontend checks
-        working-directory: QuantSim/frontend
+        working-directory: frontend
         run: |
           pnpm install --frozen-lockfile
           pnpm lint
           pnpm test
           pnpm build
       - name: Build and start stack
-        working-directory: QuantSim
+        working-directory: .
         run: docker compose up -d --build
       - name: Install E2E dependencies
-        working-directory: QuantSim/e2e
+        working-directory: e2e
         run: |
           pnpm install --frozen-lockfile
           pnpm exec playwright install --with-deps chromium
       - name: Run acceptance test
-        working-directory: QuantSim/e2e
+        working-directory: e2e
         run: pnpm test
       - name: Collect container logs
         if: failure()
-        working-directory: QuantSim
+        working-directory: .
         run: docker compose logs --no-color
