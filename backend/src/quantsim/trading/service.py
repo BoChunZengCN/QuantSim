@@ -1,9 +1,17 @@
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from functools import wraps
 from uuid import uuid4
 
 from quantsim.market_data.models import QuoteEvent
 from pydantic import BaseModel, ConfigDict
+from quantsim.persistence.models import (
+    AuditActorType,
+    AuditEvent,
+    AuditResult,
+    CashLedgerEntry,
+    PositionLedgerEntry,
+)
 
 from quantsim.trading.costs import CostCalculator, FeeBreakdown
 from quantsim.trading.errors import (
@@ -43,6 +51,24 @@ from quantsim.trading.policies import (
 from quantsim.trading.policy_config import TradingPolicyRegistry
 from quantsim.trading.policy_config import TradingConfigAudit
 from quantsim.trading.risk import RiskContext, evaluate_risk
+
+
+def atomic_sync(operation):
+    @wraps(operation)
+    def wrapper(self, *args, **kwargs):
+        with self.repository.atomic():
+            return operation(self, *args, **kwargs)
+
+    return wrapper
+
+
+def atomic_async(operation):
+    @wraps(operation)
+    async def wrapper(self, *args, **kwargs):
+        with self.repository.atomic(commit_on=(OrderPolicyRejected,)):
+            return await operation(self, *args, **kwargs)
+
+    return wrapper
 
 
 class OrderPreview(BaseModel):
@@ -103,6 +129,7 @@ class TradingService:
             initial_cash=Decimal("100000.00"),
         )
 
+    @atomic_sync
     def create_account(
         self,
         *,
@@ -123,7 +150,16 @@ class TradingService:
             cash_balance=initial_cash,
         )
         self.repository.accounts[account_id] = account
-        self.repository.flush()
+        trace_id = str(uuid4())
+        self._audit(
+            trace_id=trace_id,
+            event_type="ACCOUNT_CREATED",
+            occurred_at=datetime.now(UTC),
+            account_id=account.account_id,
+            market=account.market,
+            message=f"created simulated account {account.account_id}",
+            after_state=account.model_dump(mode="json"),
+        )
         return account
 
     def list_accounts(self) -> list[Account]:
@@ -217,10 +253,16 @@ class TradingService:
             config_version=self.policies.version,
         )
 
+    @atomic_async
     async def submit_order(
-        self, command: SubmitOrder, *, now: datetime | None = None
+        self,
+        command: SubmitOrder,
+        *,
+        now: datetime | None = None,
+        trace_id: str | None = None,
     ) -> Order:
         timestamp = now or datetime.now(UTC)
+        active_trace = trace_id or str(uuid4())
         async with self.repository.lock:
             if command.client_request_id in self.repository.request_ids:
                 raise DuplicateRequest(command.client_request_id)
@@ -241,6 +283,23 @@ class TradingService:
                     rejected_at=timestamp,
                 )
                 self.repository.rejections.append(audit)
+                self._audit(
+                    trace_id=active_trace,
+                    event_type="ORDER_REJECTED",
+                    occurred_at=timestamp,
+                    account_id=command.account_id,
+                    market=command.market,
+                    symbol=command.symbol,
+                    result=AuditResult.REJECTED,
+                    reason_code=preview.failed_checks[0].code,
+                    message="order rejected by trading policy",
+                    metadata={
+                        "checks": [
+                            item.model_dump(mode="json")
+                            for item in preview.failed_checks
+                        ]
+                    },
+                )
                 self.events.publish("order_rejected", audit)
                 raise OrderPolicyRejected(preview.failed_checks)
             frozen_cash = Decimal("0")
@@ -276,6 +335,7 @@ class TradingService:
                 config_version=preview.config_version,
                 estimated_fees=preview.estimated_fees.total_fee,
                 reserved_cash=frozen_cash,
+                trace_id=active_trace,
             ).open(timestamp)
             if frozen_cash:
                 self.repository.accounts[account.account_id] = account.model_copy(
@@ -295,13 +355,60 @@ class TradingService:
                 )
             self.repository.orders[order.order_id] = order
             self.repository.request_ids[command.client_request_id] = order.order_id
-            self.repository.flush()
+            self._audit(
+                trace_id=active_trace,
+                event_type="ORDER_PREVIEWED",
+                occurred_at=timestamp,
+                account_id=order.account_id,
+                market=order.market,
+                symbol=order.symbol,
+                order_id=order.order_id,
+                message="order policy and risk checks passed",
+                metadata={"config_version": preview.config_version},
+            )
+            if frozen_cash:
+                current_account = self.repository.accounts[account.account_id]
+                self.repository.cash_ledger.append(
+                    CashLedgerEntry(
+                        entry_id=str(uuid4()),
+                        trace_id=active_trace,
+                        account_id=account.account_id,
+                        order_id=order.order_id,
+                        entry_type="FREEZE",
+                        amount=-frozen_cash,
+                        balance_after=current_account.available_cash,
+                        occurred_at=timestamp,
+                    )
+                )
+                self._audit(
+                    trace_id=active_trace,
+                    event_type="CASH_FROZEN",
+                    occurred_at=timestamp,
+                    account_id=order.account_id,
+                    market=order.market,
+                    symbol=order.symbol,
+                    order_id=order.order_id,
+                    message="cash reserved for buy order",
+                    metadata={"amount": str(frozen_cash)},
+                )
+            self._audit(
+                trace_id=active_trace,
+                event_type="ORDER_CREATED",
+                occurred_at=timestamp,
+                account_id=order.account_id,
+                market=order.market,
+                symbol=order.symbol,
+                order_id=order.order_id,
+                message="simulated order created",
+                after_state=order.model_dump(mode="json"),
+            )
             self.events.publish("order_updated", order)
             self.events.publish(
                 "account_updated", self.repository.accounts[account.account_id]
             )
             return order
 
+    @atomic_async
     async def cancel_order(
         self, order_id: str, *, now: datetime | None = None
     ) -> Order:
@@ -332,7 +439,18 @@ class TradingService:
                 )
             cancelled = order.cancel(timestamp)
             self.repository.orders[order_id] = cancelled
-            self.repository.flush()
+            self._audit(
+                trace_id=order.trace_id or order.order_id,
+                event_type="ORDER_CANCELLED",
+                occurred_at=timestamp,
+                account_id=order.account_id,
+                market=order.market,
+                symbol=order.symbol,
+                order_id=order.order_id,
+                message="simulated order cancelled",
+                before_state=order.model_dump(mode="json"),
+                after_state=cancelled.model_dump(mode="json"),
+            )
             self.events.publish("order_updated", cancelled)
             self.events.publish(
                 "account_updated", self.repository.accounts[account.account_id]
@@ -355,6 +473,7 @@ class TradingService:
         except KeyError as error:
             raise OrderNotFound(order_id) from error
 
+    @atomic_async
     async def process_quote(self, quote: QuoteEvent) -> list[Fill]:
         async with self.repository.lock:
             self.repository.quotes[(quote.market, quote.symbol)] = quote
@@ -445,6 +564,62 @@ class TradingService:
                     )
                 self.repository.orders[order.order_id] = updated_order
                 self.repository.fills.append(fill)
+                trace = order.trace_id or order.order_id
+                updated_account = self.repository.accounts[account.account_id]
+                updated_position = self.repository.positions[
+                    (order.account_id, order.market.value, order.symbol)
+                ]
+                self.repository.cash_ledger.append(
+                    CashLedgerEntry(
+                        entry_id=str(uuid4()),
+                        trace_id=trace,
+                        account_id=order.account_id,
+                        order_id=order.order_id,
+                        entry_type="BUY_SETTLEMENT"
+                        if order.side is OrderSide.BUY
+                        else "SELL_SETTLEMENT",
+                        amount=(-execution_cost)
+                        if order.side is OrderSide.BUY
+                        else execution_price * match.quantity - fees.total_fee,
+                        balance_after=updated_account.cash_balance,
+                        occurred_at=quote.received_timestamp,
+                        metadata={"fees": str(fees.total_fee)},
+                    )
+                )
+                self.repository.position_ledger.append(
+                    PositionLedgerEntry(
+                        entry_id=str(uuid4()),
+                        trace_id=trace,
+                        account_id=order.account_id,
+                        market=order.market.value,
+                        symbol=order.symbol,
+                        order_id=order.order_id,
+                        entry_type="BUY_FILL"
+                        if order.side is OrderSide.BUY
+                        else "SELL_FILL",
+                        quantity=match.quantity
+                        if order.side is OrderSide.BUY
+                        else -match.quantity,
+                        quantity_after=updated_position.quantity,
+                        occurred_at=quote.received_timestamp,
+                    )
+                )
+                for event_type, message in (
+                    ("ORDER_FILLED", "order received a simulated fill"),
+                    ("CASH_SETTLED", "cash balance settled for fill"),
+                    ("POSITION_CHANGED", "position updated for fill"),
+                ):
+                    self._audit(
+                        trace_id=trace,
+                        event_type=event_type,
+                        occurred_at=quote.received_timestamp,
+                        account_id=order.account_id,
+                        market=order.market,
+                        symbol=order.symbol,
+                        order_id=order.order_id,
+                        message=message,
+                        metadata={"fill_id": fill.fill_id},
+                    )
                 self.events.publish("order_updated", updated_order)
                 self.events.publish("fill_created", fill)
                 self.events.publish(
@@ -457,7 +632,6 @@ class TradingService:
                     ],
                 )
                 created.append(fill)
-            self.repository.flush()
             return created
 
     def _apply_buy_fill(
@@ -521,6 +695,7 @@ class TradingService:
         except KeyError as error:
             raise QuoteUnavailable(f"{market}:{symbol}") from error
 
+    @atomic_async
     async def rollover(
         self, market: Market, settlement_date: date, *, request_id: str
     ) -> list[Position]:
@@ -535,7 +710,6 @@ class TradingService:
                     changed.append(rolled)
                     self.events.publish("position_updated", rolled)
             self.repository.rollover_results[request_id] = changed
-            self.repository.flush()
             self.events.publish(
                 "settlement_rolled",
                 TradingEvent(
@@ -550,9 +724,52 @@ class TradingService:
             )
             return changed
 
+    @atomic_sync
     def update_policy(
         self, market: Market, changes: dict[str, object]
     ) -> TradingConfigAudit:
         audit = self.policies.update_market(market, changes)
         self.events.publish("trading_config_updated", audit)
         return audit
+
+    def _audit(
+        self,
+        *,
+        trace_id: str,
+        event_type: str,
+        occurred_at: datetime,
+        message: str,
+        account_id: str | None = None,
+        market: Market | None = None,
+        symbol: str | None = None,
+        order_id: str | None = None,
+        result: AuditResult = AuditResult.SUCCESS,
+        reason_code: str | None = None,
+        before_state: dict[str, object] | None = None,
+        after_state: dict[str, object] | None = None,
+        metadata: dict[str, object] | None = None,
+    ) -> None:
+        sequence = 1 + sum(
+            item.trace_id == trace_id for item in self.repository.audit_events
+        )
+        self.repository.audit_events.append(
+            AuditEvent(
+                audit_id=str(uuid4()),
+                trace_id=trace_id,
+                sequence=sequence,
+                event_type=event_type,
+                occurred_at=occurred_at,
+                actor_type=AuditActorType.SYSTEM,
+                actor_id="local-user",
+                account_id=account_id,
+                market=market.value if market is not None else None,
+                symbol=symbol,
+                order_id=order_id,
+                result=result,
+                reason_code=reason_code,
+                message=message,
+                before_state=before_state,
+                after_state=after_state,
+                metadata=metadata or {},
+            )
+        )

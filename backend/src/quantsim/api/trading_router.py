@@ -1,6 +1,6 @@
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, status
+from fastapi import APIRouter, Body, Depends, Request, status
 
 from quantsim.api.dependencies import ApplicationServices
 from quantsim.api.router import services
@@ -36,9 +36,10 @@ async def get_account(
 @router.post("/orders", status_code=status.HTTP_201_CREATED)
 async def submit_order(
     body: SubmitOrder,
+    request: Request,
     app: ApplicationServices = Depends(services),
 ) -> object:
-    return await app.trading.submit_order(body)
+    return await app.trading.submit_order(body, trace_id=request.state.request_id)
 
 
 @router.post("/orders/preview")

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import json
 
 from quantsim.market_data.models import QuoteEvent
 from quantsim.persistence.codec import dump_model
 from quantsim.persistence.database import Database
+from quantsim.persistence.models import AuditEvent, CashLedgerEntry, PositionLedgerEntry
 from quantsim.trading.models import (
     Account,
     Fill,
@@ -47,6 +49,44 @@ class SqliteTradingRepository(InMemoryTradingRepository):
             for row in connection.execute("SELECT payload FROM latest_quotes"):
                 quote = QuoteEvent.model_validate_json(row["payload"])
                 self.quotes[(quote.market, quote.symbol)] = quote
+            for row in connection.execute(
+                "SELECT * FROM audit_events ORDER BY occurred_at, audit_id"
+            ):
+                self.audit_events.append(
+                    AuditEvent(
+                        audit_id=row["audit_id"],
+                        trace_id=row["trace_id"],
+                        sequence=row["sequence"],
+                        event_type=row["event_type"],
+                        occurred_at=row["occurred_at"],
+                        actor_type=row["actor_type"],
+                        actor_id=row["actor_id"],
+                        account_id=row["account_id"],
+                        market=row["market"],
+                        symbol=row["symbol"],
+                        order_id=row["order_id"],
+                        result=row["result"],
+                        reason_code=row["reason_code"],
+                        message=row["message"],
+                        before_state=json.loads(row["before_state"])
+                        if row["before_state"]
+                        else None,
+                        after_state=json.loads(row["after_state"])
+                        if row["after_state"]
+                        else None,
+                        metadata=json.loads(row["metadata"]),
+                    )
+                )
+            for row in connection.execute(
+                "SELECT payload FROM cash_ledger ORDER BY occurred_at, entry_id"
+            ):
+                self.cash_ledger.append(CashLedgerEntry.model_validate_json(row["payload"]))
+            for row in connection.execute(
+                "SELECT payload FROM position_ledger ORDER BY occurred_at, entry_id"
+            ):
+                self.position_ledger.append(
+                    PositionLedgerEntry.model_validate_json(row["payload"])
+                )
         if recovery_updates:
             self.flush()
 
@@ -130,5 +170,70 @@ class SqliteTradingRepository(InMemoryTradingRepository):
                         quote.source_id,
                         dump_model(quote),
                         quote.received_timestamp.isoformat(),
+                    ),
+                )
+            for event in self.audit_events:
+                connection.execute(
+                    "INSERT OR IGNORE INTO audit_events("
+                    "audit_id, trace_id, sequence, event_type, occurred_at, actor_type, actor_id, "
+                    "account_id, market, symbol, order_id, result, reason_code, message, "
+                    "before_state, after_state, metadata"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        event.audit_id,
+                        event.trace_id,
+                        event.sequence,
+                        event.event_type,
+                        event.occurred_at.isoformat(),
+                        event.actor_type.value,
+                        event.actor_id,
+                        event.account_id,
+                        event.market,
+                        event.symbol,
+                        event.order_id,
+                        event.result.value,
+                        event.reason_code,
+                        event.message,
+                        json.dumps(event.before_state) if event.before_state else None,
+                        json.dumps(event.after_state) if event.after_state else None,
+                        json.dumps(event.metadata),
+                    ),
+                )
+            for entry in self.cash_ledger:
+                connection.execute(
+                    "INSERT OR IGNORE INTO cash_ledger("
+                    "entry_id, trace_id, account_id, order_id, entry_type, amount, "
+                    "balance_after, payload, occurred_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        entry.entry_id,
+                        entry.trace_id,
+                        entry.account_id,
+                        entry.order_id,
+                        entry.entry_type,
+                        str(entry.amount),
+                        str(entry.balance_after),
+                        dump_model(entry),
+                        entry.occurred_at.isoformat(),
+                    ),
+                )
+            for entry in self.position_ledger:
+                connection.execute(
+                    "INSERT OR IGNORE INTO position_ledger("
+                    "entry_id, trace_id, account_id, market, symbol, order_id, "
+                    "entry_type, quantity, quantity_after, payload, occurred_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        entry.entry_id,
+                        entry.trace_id,
+                        entry.account_id,
+                        entry.market,
+                        entry.symbol,
+                        entry.order_id,
+                        entry.entry_type,
+                        str(entry.quantity),
+                        str(entry.quantity_after),
+                        dump_model(entry),
+                        entry.occurred_at.isoformat(),
                     ),
                 )

@@ -1,5 +1,8 @@
 import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager
 
+from quantsim.persistence.models import AuditEvent, CashLedgerEntry, PositionLedgerEntry
 from quantsim.trading.models import Account, Fill, LedgerEntry, Order, Position
 
 
@@ -15,6 +18,44 @@ class InMemoryTradingRepository:
         self.request_ids: dict[str, str] = {}
         self.rollover_results: dict[str, list[Position]] = {}
         self.rejections: list[object] = []
+        self.audit_events: list[AuditEvent] = []
+        self.cash_ledger: list[CashLedgerEntry] = []
+        self.position_ledger: list[PositionLedgerEntry] = []
 
     def flush(self) -> None:
         """Persist current state when the repository has a durable backend."""
+
+    @contextmanager
+    def atomic(
+        self, *, commit_on: tuple[type[Exception], ...] = ()
+    ) -> Iterator[None]:
+        snapshot = {
+            "accounts": dict(self.accounts),
+            "orders": dict(self.orders),
+            "fills": list(self.fills),
+            "positions": dict(self.positions),
+            "ledger": list(self.ledger),
+            "quotes": dict(self.quotes),
+            "request_ids": dict(self.request_ids),
+            "rollover_results": dict(self.rollover_results),
+            "rejections": list(self.rejections),
+            "audit_events": list(self.audit_events),
+            "cash_ledger": list(self.cash_ledger),
+            "position_ledger": list(self.position_ledger),
+        }
+        try:
+            yield
+            self.flush()
+        except commit_on:
+            self.flush()
+            raise
+        except Exception:
+            for name, value in snapshot.items():
+                setattr(self, name, value)
+            raise
+
+    def get_trace(self, trace_id: str) -> list[AuditEvent]:
+        return sorted(
+            (item for item in self.audit_events if item.trace_id == trace_id),
+            key=lambda item: item.sequence,
+        )

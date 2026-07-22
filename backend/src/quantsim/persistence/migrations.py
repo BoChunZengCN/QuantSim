@@ -119,6 +119,7 @@ MIGRATIONS = (
         CREATE TABLE IF NOT EXISTS audit_events (
             audit_id TEXT PRIMARY KEY,
             trace_id TEXT NOT NULL,
+            sequence INTEGER NOT NULL,
             event_type TEXT NOT NULL,
             occurred_at TEXT NOT NULL,
             actor_type TEXT NOT NULL,
@@ -165,7 +166,7 @@ MIGRATIONS = (
         CREATE INDEX IF NOT EXISTS idx_audit_time
             ON audit_events(occurred_at DESC, audit_id DESC);
         CREATE INDEX IF NOT EXISTS idx_audit_trace
-            ON audit_events(trace_id, occurred_at, audit_id);
+            ON audit_events(trace_id, sequence);
         CREATE INDEX IF NOT EXISTS idx_audit_filters
             ON audit_events(account_id, market, symbol, event_type, result);
         """,
