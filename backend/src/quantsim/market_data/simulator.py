@@ -35,12 +35,39 @@ class SourceConfig(BaseModel):
         return list(dict.fromkeys(value.strip().upper() for value in values if value.strip()))
 
 
+class SimulatorState(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    source_id: str
+    config: SourceConfig
+    source_status: str
+    event_index: int = Field(ge=0)
+    prices: dict[str, Decimal]
+    sequences: dict[str, int]
+    random_state: list[object]
+    last_event_at: datetime | None = None
+
+
+def _lists(value: object) -> object:
+    if isinstance(value, tuple):
+        return [_lists(item) for item in value]
+    return value
+
+
+def _tuples(value: object) -> object:
+    if isinstance(value, list):
+        return tuple(_tuples(item) for item in value)
+    return value
+
+
 class MockDataSource:
     def __init__(self, config: SourceConfig) -> None:
         self.config = config
         self._random = random.Random(config.seed)
         self._prices = {symbol: config.initial_price for symbol in config.symbols}
         self._sequences = {symbol: 0 for symbol in config.symbols}
+        self._event_index = 0
+        self._last_event_at: datetime | None = None
 
     def events(self) -> AsyncIterator[MarketEvent]:
         return self._event_stream()
@@ -49,8 +76,8 @@ class MockDataSource:
         if not self.config.symbols:
             raise RuntimeError("mock data source requires at least one subscribed symbol")
 
-        event_index = 0
         while True:
+            event_index = self._event_index
             symbol = self.config.symbols[event_index % len(self.config.symbols)]
             self._sequences[symbol] += 1
             sequence = self._sequences[symbol]
@@ -89,7 +116,8 @@ class MockDataSource:
                     quantity=Decimal(self._random.randint(1, 500)),
                 )
 
-            event_index += 1
+            self._event_index += 1
+            self._last_event_at = timestamp
             yield event
             await asyncio.sleep(1 / self.config.events_per_second)
 
@@ -98,3 +126,37 @@ class MockDataSource:
         price = max(CENT, self._prices[symbol] * (Decimal("1") + shock))
         self._prices[symbol] = price.quantize(CENT)
         return self._prices[symbol]
+
+    def export_state(self, *, source_status: str) -> SimulatorState:
+        return SimulatorState(
+            source_id=self.config.id,
+            config=self.config,
+            source_status=source_status,
+            event_index=self._event_index,
+            prices=dict(self._prices),
+            sequences=dict(self._sequences),
+            random_state=_lists(self._random.getstate()),
+            last_event_at=self._last_event_at,
+        )
+
+    def restore_state(self, state: SimulatorState) -> None:
+        if state.source_id != self.config.id or state.config.seed != self.config.seed:
+            raise ValueError("simulator state does not match source configuration")
+        if set(state.prices) != set(self.config.symbols):
+            raise ValueError("simulator state symbols do not match source configuration")
+        self._event_index = state.event_index
+        self._prices = dict(state.prices)
+        self._sequences = dict(state.sequences)
+        self._random.setstate(_tuples(state.random_state))
+        self._last_event_at = state.last_event_at
+
+    def set_symbols(self, symbols: list[str]) -> None:
+        normalized = SourceConfig.normalize_symbols(symbols)
+        self.config = self.config.model_copy(update={"symbols": normalized})
+        self._prices = {
+            symbol: self._prices.get(symbol, self.config.initial_price)
+            for symbol in normalized
+        }
+        self._sequences = {
+            symbol: self._sequences.get(symbol, 0) for symbol in normalized
+        }

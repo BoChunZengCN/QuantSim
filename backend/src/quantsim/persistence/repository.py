@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 import json
 
 from quantsim.market_data.models import QuoteEvent
+from quantsim.market_data.simulator import SimulatorState
 from quantsim.persistence.codec import dump_model
 from quantsim.persistence.database import Database
 from quantsim.persistence.models import AuditEvent, CashLedgerEntry, PositionLedgerEntry
@@ -87,6 +88,9 @@ class SqliteTradingRepository(InMemoryTradingRepository):
                 self.position_ledger.append(
                     PositionLedgerEntry.model_validate_json(row["payload"])
                 )
+            for row in connection.execute("SELECT payload FROM simulator_states"):
+                state = SimulatorState.model_validate_json(row["payload"])
+                self.simulator_states[state.source_id] = state
         if recovery_updates:
             self.flush()
 
@@ -236,4 +240,12 @@ class SqliteTradingRepository(InMemoryTradingRepository):
                         dump_model(entry),
                         entry.occurred_at.isoformat(),
                     ),
+                )
+            for state in self.simulator_states.values():
+                connection.execute(
+                    "INSERT INTO simulator_states(source_id, payload, updated_at) "
+                    "VALUES (?, ?, ?) "
+                    "ON CONFLICT(source_id) DO UPDATE SET "
+                    "payload=excluded.payload, updated_at=excluded.updated_at",
+                    (state.source_id, dump_model(state), timestamp),
                 )

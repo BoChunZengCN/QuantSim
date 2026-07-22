@@ -3,6 +3,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from quantsim.persistence.models import AuditEvent, CashLedgerEntry, PositionLedgerEntry
+from quantsim.market_data.simulator import SimulatorState
 from quantsim.trading.models import Account, Fill, LedgerEntry, Order, Position
 
 
@@ -21,6 +22,7 @@ class InMemoryTradingRepository:
         self.audit_events: list[AuditEvent] = []
         self.cash_ledger: list[CashLedgerEntry] = []
         self.position_ledger: list[PositionLedgerEntry] = []
+        self.simulator_states: dict[str, SimulatorState] = {}
 
     def flush(self) -> None:
         """Persist current state when the repository has a durable backend."""
@@ -42,6 +44,7 @@ class InMemoryTradingRepository:
             "audit_events": list(self.audit_events),
             "cash_ledger": list(self.cash_ledger),
             "position_ledger": list(self.position_ledger),
+            "simulator_states": dict(self.simulator_states),
         }
         try:
             yield
@@ -59,3 +62,10 @@ class InMemoryTradingRepository:
             (item for item in self.audit_events if item.trace_id == trace_id),
             key=lambda item: item.sequence,
         )
+
+    def save_simulator_state(self, state: SimulatorState) -> None:
+        self.simulator_states[state.source_id] = state
+        self.flush()
+
+    def list_simulator_states(self) -> list[SimulatorState]:
+        return list(self.simulator_states.values())

@@ -71,8 +71,13 @@ def build_services(
     trading_coordinator = TradingCoordinator(trading)
     bus.subscribe(comparison.handle)
     selected_bus.subscribe(trading_coordinator.handle)
+    sources = SourceService(
+        event_handler=pipeline.handle,
+        restored_states=trading_repository.list_simulator_states(),
+        state_handler=trading_repository.save_simulator_state,
+    )
     return ApplicationServices(
-        sources=SourceService(event_handler=pipeline.handle),
+        sources=sources,
         bus=bus,
         hot=hot,
         history=history,

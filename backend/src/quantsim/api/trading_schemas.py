@@ -18,3 +18,7 @@ class SettlementRollover(BaseModel):
     market: Market
     settlement_date: date
     request_id: str = Field(min_length=1)
+
+
+class OrderRecoveryResume(BaseModel):
+    order_ids: list[str] = Field(min_length=1, max_length=100)

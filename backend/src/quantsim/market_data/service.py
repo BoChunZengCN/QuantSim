@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from quantsim.market_data.models import MarketEvent
-from quantsim.market_data.simulator import MockDataSource, SourceConfig
+from quantsim.market_data.simulator import MockDataSource, SimulatorState, SourceConfig
 
 
 class SourceState(StrEnum):
@@ -41,6 +41,7 @@ class _SourceRecord:
     task: asyncio.Task[None] | None = None
     running: asyncio.Event | None = None
     injections: set[str] | None = None
+    source: MockDataSource | None = None
 
     def snapshot(self) -> SourceSnapshot:
         return SourceSnapshot(
@@ -56,19 +57,38 @@ class SourceService:
     def __init__(
         self,
         event_handler: Callable[[MarketEvent], Awaitable[object]] | None = None,
+        *,
+        restored_states: list[SimulatorState] | None = None,
+        state_handler: Callable[[SimulatorState], None] | None = None,
     ) -> None:
         self._sources: dict[str, _SourceRecord] = {}
         self._lock = asyncio.Lock()
         self._event_handler = event_handler
+        self._state_handler = state_handler
+        for state in restored_states or []:
+            source = MockDataSource(state.config)
+            source.restore_state(state)
+            self._sources[state.source_id] = _SourceRecord(
+                config=state.config,
+                state=SourceState.PAUSED,
+                symbols=set(state.config.symbols),
+                injections=set(),
+                source=source,
+            )
 
     async def create(self, config: SourceConfig) -> SourceSnapshot:
         async with self._lock:
             if config.id in self._sources:
                 raise ValueError(f"source already exists: {config.id}")
             record = _SourceRecord(
-                config, SourceState.CREATED, set(config.symbols), injections=set()
+                config,
+                SourceState.CREATED,
+                set(config.symbols),
+                injections=set(),
+                source=MockDataSource(config),
             )
             self._sources[config.id] = record
+            self._persist(record)
             return record.snapshot()
 
     async def get(self, source_id: str) -> SourceSnapshot:
@@ -83,12 +103,20 @@ class SourceService:
         async with self._lock:
             record = self._record(source_id)
             record.symbols.add(symbol.strip().upper())
+            if record.source is not None:
+                record.source.set_symbols(sorted(record.symbols))
+                record.config = record.source.config
+            self._persist(record)
             return record.snapshot()
 
     async def remove_subscription(self, source_id: str, symbol: str) -> SourceSnapshot:
         async with self._lock:
             record = self._record(source_id)
             record.symbols.discard(symbol.strip().upper())
+            if record.source is not None:
+                record.source.set_symbols(sorted(record.symbols))
+                record.config = record.source.config
+            self._persist(record)
             return record.snapshot()
 
     async def start(self, source_id: str) -> SourceSnapshot:
@@ -107,6 +135,7 @@ class SourceService:
                 record.running = asyncio.Event()
                 record.running.set()
                 record.task = asyncio.create_task(self._produce(record))
+            self._persist(record)
             return record.snapshot()
 
     async def pause(self, source_id: str) -> SourceSnapshot:
@@ -116,6 +145,7 @@ class SourceService:
         record = self._record(source_id)
         if record.running is not None:
             record.running.clear()
+        self._persist(record)
         return snapshot
 
     async def resume(self, source_id: str) -> SourceSnapshot:
@@ -125,6 +155,7 @@ class SourceService:
         record = self._record(source_id)
         if record.running is not None:
             record.running.set()
+        self._persist(record)
         return snapshot
 
     async def stop(self, source_id: str) -> SourceSnapshot:
@@ -145,6 +176,7 @@ class SourceService:
             record.task.cancel()
             await asyncio.gather(record.task, return_exceptions=True)
             record.task = None
+        self._persist(record)
         return snapshot
 
     async def inject(self, source_id: str, injection: str) -> SourceSnapshot:
@@ -158,8 +190,10 @@ class SourceService:
             return record.snapshot()
 
     async def _produce(self, record: _SourceRecord) -> None:
-        config = record.config.model_copy(update={"symbols": sorted(record.symbols)})
-        source = MockDataSource(config)
+        source = record.source or MockDataSource(
+            record.config.model_copy(update={"symbols": sorted(record.symbols)})
+        )
+        record.source = source
         try:
             async for event in source.events():
                 if record.running is not None:
@@ -180,6 +214,7 @@ class SourceService:
                     if record.injections and "duplicate" in record.injections:
                         record.injections.discard("duplicate")
                         await self._event_handler(event)
+                    self._persist(record)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -207,3 +242,10 @@ class SourceService:
             return self._sources[source_id]
         except KeyError as error:
             raise SourceNotFound(source_id) from error
+
+    def _persist(self, record: _SourceRecord) -> None:
+        if self._state_handler is None or record.source is None:
+            return
+        self._state_handler(
+            record.source.export_state(source_status=record.state.value)
+        )

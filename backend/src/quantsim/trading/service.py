@@ -30,6 +30,7 @@ from quantsim.trading.models import (
     Currency,
     Market,
     Order,
+    OrderRecoveryStatus,
     OrderSide,
     OrderStatus,
     OrderType,
@@ -487,6 +488,7 @@ class TradingService:
                 order
                 for order in self.repository.orders.values()
                 if order.market.value == quote.market and order.symbol == quote.symbol
+                and order.recovery_status is OrderRecoveryStatus.ACTIVE
             ]
             matches = MatchingEngine().match(quote, eligible)
             created: list[Fill] = []
@@ -694,6 +696,46 @@ class TradingService:
             return self.repository.quotes[(market.value, symbol.strip().upper())]
         except KeyError as error:
             raise QuoteUnavailable(f"{market}:{symbol}") from error
+
+    @atomic_async
+    async def resume_recovered_orders(
+        self,
+        order_ids: list[str],
+        *,
+        trace_id: str,
+        now: datetime | None = None,
+    ) -> list[Order]:
+        timestamp = now or datetime.now(UTC)
+        async with self.repository.lock:
+            resumed: list[Order] = []
+            for order_id in order_ids:
+                try:
+                    order = self.repository.orders[order_id]
+                except KeyError as error:
+                    raise OrderNotFound(order_id) from error
+                if order.recovery_status is not OrderRecoveryStatus.RECOVERY_PENDING:
+                    continue
+                active = order.model_copy(
+                    update={
+                        "recovery_status": OrderRecoveryStatus.ACTIVE,
+                        "updated_at": timestamp,
+                    }
+                )
+                self.repository.orders[order_id] = active
+                self._audit(
+                    trace_id=trace_id,
+                    event_type="ORDER_RECOVERY_RESUMED",
+                    occurred_at=timestamp,
+                    account_id=order.account_id,
+                    market=order.market,
+                    symbol=order.symbol,
+                    order_id=order.order_id,
+                    message="recovered order resumed by local user",
+                    before_state=order.model_dump(mode="json"),
+                    after_state=active.model_dump(mode="json"),
+                )
+                resumed.append(active)
+            return resumed
 
     @atomic_async
     async def rollover(
