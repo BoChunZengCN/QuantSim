@@ -19,8 +19,10 @@ from quantsim.shared.config import Settings, get_settings
 from quantsim.trading.errors import TradingError
 
 
-def create_services() -> ApplicationServices:
-    return build_services()
+def create_services(
+    settings: Settings | None = None, *, persistent: bool = False
+) -> ApplicationServices:
+    return build_services(settings, persistent=persistent)
 
 
 def create_app(
@@ -30,7 +32,7 @@ def create_app(
 ) -> FastAPI:
     active_settings = settings or get_settings()
     app = FastAPI(title="QuantSim API", version="0.1.0")
-    app.state.services = services or create_services()
+    app.state.services = services or create_services(active_settings)
 
     @app.middleware("http")
     async def request_id(request: Request, call_next):
@@ -51,6 +53,14 @@ def create_app(
     app.include_router(trading_router)
     app.include_router(websocket_router)
     return app
+
+
+def create_production_app() -> FastAPI:
+    settings = get_settings()
+    return create_app(
+        settings,
+        services=create_services(settings, persistent=True),
+    )
 
 
 app = create_app()

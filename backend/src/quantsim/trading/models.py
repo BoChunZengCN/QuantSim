@@ -34,6 +34,11 @@ class OrderStatus(StrEnum):
     REJECTED = "REJECTED"
 
 
+class OrderRecoveryStatus(StrEnum):
+    ACTIVE = "ACTIVE"
+    RECOVERY_PENDING = "RECOVERY_PENDING"
+
+
 class Order(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -56,6 +61,8 @@ class Order(BaseModel):
     config_version: int = Field(default=1, ge=1)
     estimated_fees: Decimal = Field(default=Decimal("0"), ge=0)
     reserved_cash: Decimal = Field(default=Decimal("0"), ge=0)
+    recovery_status: OrderRecoveryStatus = OrderRecoveryStatus.ACTIVE
+    trace_id: str | None = None
 
     @field_validator("symbol")
     @classmethod

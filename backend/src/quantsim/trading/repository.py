@@ -15,3 +15,6 @@ class InMemoryTradingRepository:
         self.request_ids: dict[str, str] = {}
         self.rollover_results: dict[str, list[Position]] = {}
         self.rejections: list[object] = []
+
+    def flush(self) -> None:
+        """Persist current state when the repository has a durable backend."""

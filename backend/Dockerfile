@@ -7,4 +7,4 @@ COPY src ./src
 
 ENV PATH="/app/.venv/bin:$PATH"
 ENV PYTHONPATH="/app/src"
-CMD ["uvicorn", "quantsim.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "quantsim.main:create_production_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]

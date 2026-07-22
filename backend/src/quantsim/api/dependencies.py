@@ -5,6 +5,8 @@ from typing import Any, Coroutine
 from quantsim.comparison.service import ComparisonCoordinator
 from quantsim.market_data.service import SourceService
 from quantsim.monitoring.quality import EventValidator
+from quantsim.persistence.database import Database
+from quantsim.persistence.repository import SqliteTradingRepository
 from quantsim.quality.config import ConfigRegistry
 from quantsim.routing.service import RoutingService
 from quantsim.storage.memory import InMemoryHistory, InMemoryHotState
@@ -13,6 +15,7 @@ from quantsim.trading.coordinator import TradingCoordinator
 from quantsim.trading.events import InMemoryTradingEventBus
 from quantsim.trading.repository import InMemoryTradingRepository
 from quantsim.trading.service import TradingService
+from quantsim.shared.config import Settings, get_settings
 
 
 @dataclass
@@ -30,12 +33,16 @@ class ApplicationServices:
     trading: TradingService
     trading_coordinator: TradingCoordinator
     trading_events: InMemoryTradingEventBus
+    database: Database | None
 
     def run(self, operation: Coroutine[Any, Any, Any]) -> Any:
         return asyncio.run(operation)
 
 
-def build_services() -> ApplicationServices:
+def build_services(
+    settings: Settings | None = None, *, persistent: bool = False
+) -> ApplicationServices:
+    active_settings = settings or get_settings()
     bus = InMemoryEventBus()
     hot = InMemoryHotState()
     history = InMemoryHistory()
@@ -49,7 +56,16 @@ def build_services() -> ApplicationServices:
         routing=routing,
         selected_bus=selected_bus,
     )
-    trading_repository = InMemoryTradingRepository()
+    database = (
+        Database(active_settings.database_path, active_settings.backup_dir)
+        if persistent
+        else None
+    )
+    trading_repository = (
+        SqliteTradingRepository(database)
+        if database is not None
+        else InMemoryTradingRepository()
+    )
     trading_events = InMemoryTradingEventBus()
     trading = TradingService(trading_repository, trading_events)
     trading_coordinator = TradingCoordinator(trading)
@@ -69,4 +85,5 @@ def build_services() -> ApplicationServices:
         trading=trading,
         trading_coordinator=trading_coordinator,
         trading_events=trading_events,
+        database=database,
     )

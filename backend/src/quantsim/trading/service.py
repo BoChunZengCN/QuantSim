@@ -123,6 +123,7 @@ class TradingService:
             cash_balance=initial_cash,
         )
         self.repository.accounts[account_id] = account
+        self.repository.flush()
         return account
 
     def list_accounts(self) -> list[Account]:
@@ -294,6 +295,7 @@ class TradingService:
                 )
             self.repository.orders[order.order_id] = order
             self.repository.request_ids[command.client_request_id] = order.order_id
+            self.repository.flush()
             self.events.publish("order_updated", order)
             self.events.publish(
                 "account_updated", self.repository.accounts[account.account_id]
@@ -330,6 +332,7 @@ class TradingService:
                 )
             cancelled = order.cancel(timestamp)
             self.repository.orders[order_id] = cancelled
+            self.repository.flush()
             self.events.publish("order_updated", cancelled)
             self.events.publish(
                 "account_updated", self.repository.accounts[account.account_id]
@@ -454,6 +457,7 @@ class TradingService:
                     ],
                 )
                 created.append(fill)
+            self.repository.flush()
             return created
 
     def _apply_buy_fill(
@@ -531,6 +535,7 @@ class TradingService:
                     changed.append(rolled)
                     self.events.publish("position_updated", rolled)
             self.repository.rollover_results[request_id] = changed
+            self.repository.flush()
             self.events.publish(
                 "settlement_rolled",
                 TradingEvent(
