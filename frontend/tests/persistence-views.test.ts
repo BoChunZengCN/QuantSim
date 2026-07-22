@@ -48,7 +48,7 @@ describe("persistent trading workspaces", () => {
     expect(persistence.text()).toContain("立即备份")
   })
 
-  it("renders a stable trace selector for each audit event", async () => {
+  it("renders trace-specific selectors for every event in a trace", async () => {
     const store = usePlatformStore()
     store.loadTrading = vi.fn().mockResolvedValue(undefined)
     store.loadAuditEvents = vi.fn().mockResolvedValue(undefined)
@@ -62,13 +62,22 @@ describe("persistent trading workspaces", () => {
         message: "filled",
         metadata: {},
       },
+      {
+        audit_id: "audit-2",
+        trace_id: "persistent-audit-trace-1",
+        occurred_at: "2026-07-22T00:00:01Z",
+        event_type: "CASH_SETTLED",
+        result: "SUCCESS",
+        message: "settled",
+        metadata: {},
+      },
     ] as never
 
     const audit = mount(AuditView)
 
     await vi.waitFor(() => expect(store.loadAuditEvents).toHaveBeenCalled())
-    expect(audit.get('[data-testid="audit-trace-persistent-audit-trace-1"]').text()).toContain(
-      "查看追踪",
-    )
+    const traceActions = audit.findAll('[data-testid="audit-trace-persistent-audit-trace-1"]')
+    expect(traceActions).toHaveLength(2)
+    expect(traceActions[0].text()).toContain("查看追踪")
   })
 })

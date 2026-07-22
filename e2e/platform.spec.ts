@@ -54,7 +54,7 @@ test("persistent account exposes valuation and audit trace", async ({ page }) =>
   await page.goto("/audit")
   await page.getByLabel("标的").fill("AAPL")
   await page.getByRole("button", { name: "查询" }).click()
-  await page.getByTestId(`audit-trace-${traceId}`).click()
+  await page.getByTestId(`audit-trace-${traceId}`).first().click()
   await expect(page.getByText("ORDER_FILLED")).toBeVisible()
 })
 
