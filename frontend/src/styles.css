@@ -78,4 +78,26 @@ td { padding: 13px 10px; border-bottom: 1px solid #122638; font-size: 13px; }
 .policy-grid label { color: #7e94a5; font-size: 12px; }
 .policy-grid .input { margin-top: 6px; }
 .check-row { display: flex; align-items: center; gap: 8px; min-height: 42px; }
+.workspace-stack { display: grid; gap: 16px; }
+.workspace-toolbar, .workspace-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; }
+.workspace-toolbar p, .workspace-heading p, .persistence-grid p { color: #63798a; margin: 6px 0 0; font-size: 12px; }
+.workspace-toolbar label { min-width: 260px; color: #7e94a5; font-size: 12px; }
+.workspace-toolbar .input { margin-top: 7px; }
+.portfolio-metrics { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.portfolio-metrics span { color: #60788b; display: block; font-size: 11px; }
+.portfolio-metrics strong { display: block; font: 22px ui-monospace, monospace; margin: 9px 0; }
+.portfolio-metrics small { color: #60788b; }
+.net-value-card svg { width: 100%; min-height: 180px; border-bottom: 1px solid #173044; }
+.audit-filters { display: grid; grid-template-columns: repeat(5, 1fr) auto; gap: 10px; align-items: end; margin: 20px 0; }
+.audit-filters label { color: #7e94a5; font-size: 11px; }
+.audit-filters .input { margin-top: 6px; }
+.timeline { display: grid; gap: 0; }
+.timeline article { display: grid; grid-template-columns: 34px 1fr; gap: 13px; position: relative; padding-bottom: 18px; }
+.timeline article > span { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 50%; background: #17382f; color: #20d6a3; font: 11px ui-monospace, monospace; }
+.timeline article:not(:last-child)::after { content: ""; position: absolute; left: 13px; top: 28px; bottom: 0; width: 1px; background: #245044; }
+.timeline small { display: block; color: #63798a; margin-top: 5px; }
+.timeline pre { white-space: pre-wrap; background: #07131e; color: #8ca0b0; border-radius: 5px; padding: 9px; font-size: 11px; }
+.persistence-grid { grid-template-columns: repeat(3, 1fr); }
+.path-text { color: #8ca0b0; overflow-wrap: anywhere; }
+button:disabled { opacity: .45; cursor: not-allowed; }
 @media (max-width: 1200px) { .metrics { grid-template-columns: repeat(2, 1fr); } .two-column { grid-template-columns: 1fr; } }
