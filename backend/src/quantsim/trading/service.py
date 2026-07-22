@@ -149,6 +149,7 @@ class TradingService:
             market=market,
             currency=currency,
             cash_balance=initial_cash,
+            initial_cash=initial_cash,
         )
         self.repository.accounts[account_id] = account
         trace_id = str(uuid4())

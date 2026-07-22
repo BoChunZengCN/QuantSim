@@ -8,6 +8,7 @@ from quantsim.market_data.simulator import SimulatorState
 from quantsim.persistence.codec import dump_model
 from quantsim.persistence.database import Database
 from quantsim.persistence.models import AuditEvent, CashLedgerEntry, PositionLedgerEntry
+from quantsim.portfolio.models import DailyAccountSnapshot
 from quantsim.trading.models import (
     Account,
     Fill,
@@ -91,6 +92,10 @@ class SqliteTradingRepository(InMemoryTradingRepository):
             for row in connection.execute("SELECT payload FROM simulator_states"):
                 state = SimulatorState.model_validate_json(row["payload"])
                 self.simulator_states[state.source_id] = state
+            for row in connection.execute("SELECT payload FROM daily_account_snapshots"):
+                snapshot = DailyAccountSnapshot.model_validate_json(row["payload"])
+                key = (snapshot.account_id, snapshot.market_date.isoformat())
+                self.daily_snapshots[key] = snapshot
         if recovery_updates:
             self.flush()
 
@@ -248,4 +253,18 @@ class SqliteTradingRepository(InMemoryTradingRepository):
                     "ON CONFLICT(source_id) DO UPDATE SET "
                     "payload=excluded.payload, updated_at=excluded.updated_at",
                     (state.source_id, dump_model(state), timestamp),
+                )
+            for snapshot in self.daily_snapshots.values():
+                connection.execute(
+                    "INSERT INTO daily_account_snapshots("
+                    "account_id, market_date, payload, valued_at"
+                    ") VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(account_id, market_date) DO UPDATE SET "
+                    "payload=excluded.payload, valued_at=excluded.valued_at",
+                    (
+                        snapshot.account_id,
+                        snapshot.market_date.isoformat(),
+                        dump_model(snapshot),
+                        snapshot.valued_at.isoformat(),
+                    ),
                 )

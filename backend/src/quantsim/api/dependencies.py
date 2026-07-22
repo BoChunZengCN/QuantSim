@@ -7,6 +7,7 @@ from quantsim.market_data.service import SourceService
 from quantsim.monitoring.quality import EventValidator
 from quantsim.persistence.database import Database
 from quantsim.persistence.repository import SqliteTradingRepository
+from quantsim.portfolio.service import PortfolioService
 from quantsim.quality.config import ConfigRegistry
 from quantsim.routing.service import RoutingService
 from quantsim.storage.memory import InMemoryHistory, InMemoryHotState
@@ -34,6 +35,7 @@ class ApplicationServices:
     trading_coordinator: TradingCoordinator
     trading_events: InMemoryTradingEventBus
     database: Database | None
+    portfolio: PortfolioService
 
     def run(self, operation: Coroutine[Any, Any, Any]) -> Any:
         return asyncio.run(operation)
@@ -68,7 +70,8 @@ def build_services(
     )
     trading_events = InMemoryTradingEventBus()
     trading = TradingService(trading_repository, trading_events)
-    trading_coordinator = TradingCoordinator(trading)
+    portfolio = PortfolioService(trading_repository)
+    trading_coordinator = TradingCoordinator(trading, portfolio)
     bus.subscribe(comparison.handle)
     selected_bus.subscribe(trading_coordinator.handle)
     sources = SourceService(
@@ -91,4 +94,5 @@ def build_services(
         trading_coordinator=trading_coordinator,
         trading_events=trading_events,
         database=database,
+        portfolio=portfolio,
     )

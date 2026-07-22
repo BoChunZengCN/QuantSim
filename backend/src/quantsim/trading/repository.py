@@ -4,6 +4,7 @@ from contextlib import contextmanager
 
 from quantsim.persistence.models import AuditEvent, CashLedgerEntry, PositionLedgerEntry
 from quantsim.market_data.simulator import SimulatorState
+from quantsim.portfolio.models import DailyAccountSnapshot
 from quantsim.trading.models import Account, Fill, LedgerEntry, Order, Position
 
 
@@ -23,6 +24,7 @@ class InMemoryTradingRepository:
         self.cash_ledger: list[CashLedgerEntry] = []
         self.position_ledger: list[PositionLedgerEntry] = []
         self.simulator_states: dict[str, SimulatorState] = {}
+        self.daily_snapshots: dict[tuple[str, str], DailyAccountSnapshot] = {}
 
     def flush(self) -> None:
         """Persist current state when the repository has a durable backend."""
@@ -45,6 +47,7 @@ class InMemoryTradingRepository:
             "cash_ledger": list(self.cash_ledger),
             "position_ledger": list(self.position_ledger),
             "simulator_states": dict(self.simulator_states),
+            "daily_snapshots": dict(self.daily_snapshots),
         }
         try:
             yield
@@ -69,3 +72,9 @@ class InMemoryTradingRepository:
 
     def list_simulator_states(self) -> list[SimulatorState]:
         return list(self.simulator_states.values())
+
+    def save_daily_snapshot(self, snapshot: DailyAccountSnapshot) -> None:
+        self.daily_snapshots[(snapshot.account_id, snapshot.market_date.isoformat())] = (
+            snapshot
+        )
+        self.flush()

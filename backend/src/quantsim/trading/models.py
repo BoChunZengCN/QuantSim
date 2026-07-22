@@ -131,6 +131,7 @@ class Account(BaseModel):
     currency: Currency
     cash_balance: Decimal
     frozen_cash: Decimal = Decimal("0")
+    initial_cash: Decimal | None = None
 
     @computed_field
     @property
