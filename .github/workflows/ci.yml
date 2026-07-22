@@ -111,6 +111,8 @@ jobs:
                   raise AssertionError("market order did not fill")
               time.sleep(0.2)
 
+          request("POST", f"/api/sources/{source_id}/actions/stop")
+
           state = {
               "account": request("GET", "/api/trading/accounts/paper-usd"),
               "orders": request("GET", "/api/trading/orders?account_id=paper-usd"),

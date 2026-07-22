@@ -35,7 +35,7 @@ onMounted(async () => {
       </div>
       <table>
         <thead><tr><th>时间</th><th>事件</th><th>账户</th><th>标的</th><th>结果</th><th>说明</th><th>追踪</th></tr></thead>
-        <tbody><tr v-for="item in store.auditEvents" :key="item.audit_id"><td class="mono">{{ new Date(item.occurred_at).toLocaleString() }}</td><td>{{ item.event_type }}</td><td>{{ item.account_id ?? "--" }}</td><td>{{ item.symbol ?? "--" }}</td><td><span class="status" :class="{ paused: item.result !== 'SUCCESS' }">{{ item.result }}</span></td><td>{{ item.message }}</td><td><button class="button" @click="store.loadTrace(item.trace_id)">查看追踪</button></td></tr></tbody>
+        <tbody><tr v-for="item in store.auditEvents" :key="item.audit_id"><td class="mono">{{ new Date(item.occurred_at).toLocaleString() }}</td><td>{{ item.event_type }}</td><td>{{ item.account_id ?? "--" }}</td><td>{{ item.symbol ?? "--" }}</td><td><span class="status" :class="{ paused: item.result !== 'SUCCESS' }">{{ item.result }}</span></td><td>{{ item.message }}</td><td><button class="button" :data-testid="`audit-trace-${item.trace_id}`" @click="store.loadTrace(item.trace_id)">查看追踪</button></td></tr></tbody>
       </table>
       <div v-if="!store.auditEvents.length" class="empty">暂无审计事件</div>
     </div>

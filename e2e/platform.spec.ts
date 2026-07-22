@@ -4,8 +4,9 @@ async function expectSuccess(response: APIResponse) {
   expect(response.ok()).toBeTruthy()
 }
 
-async function seedAndFillUsdOrder(request: APIRequestContext) {
+async function seedAndFillUsdOrder(request: APIRequestContext): Promise<string> {
   const sourceId = `persistent-audit-${Date.now()}`
+  const traceId = `persistent-audit-trace-${sourceId}`
   await expectSuccess(await request.post("/api/sources", {
     data: { id: sourceId, name: "Persistent Audit Simulator", market: "US", seed: 29 },
   }))
@@ -23,7 +24,7 @@ async function seedAndFillUsdOrder(request: APIRequestContext) {
   }, { timeout: 10_000 }).toBeTruthy()
 
   const created = await request.post("/api/trading/orders", {
-    headers: { "x-request-id": `persistent-audit-trace-${sourceId}` },
+    headers: { "x-request-id": traceId },
     data: {
       client_request_id: `persistent-audit-order-${sourceId}`,
       account_id: "paper-usd",
@@ -42,16 +43,18 @@ async function seedAndFillUsdOrder(request: APIRequestContext) {
     const fills = await response.json()
     return fills.some((fill: { order_id: string }) => fill.order_id === orderId)
   }, { timeout: 10_000 }).toBeTruthy()
+
+  return traceId
 }
 
 test("persistent account exposes valuation and audit trace", async ({ page }) => {
-  await seedAndFillUsdOrder(page.request)
+  const traceId = await seedAndFillUsdOrder(page.request)
   await page.goto("/portfolio")
   await expect(page.getByText("AAPL")).toBeVisible()
   await page.goto("/audit")
   await page.getByLabel("标的").fill("AAPL")
   await page.getByRole("button", { name: "查询" }).click()
-  await page.getByRole("button", { name: "查看追踪" }).first().click()
+  await page.getByTestId(`audit-trace-${traceId}`).click()
   await expect(page.getByText("ORDER_FILLED")).toBeVisible()
 })
 
