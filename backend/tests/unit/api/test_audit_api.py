@@ -1,7 +1,10 @@
+from datetime import UTC, datetime, timedelta
+
 from fastapi.testclient import TestClient
 
 from quantsim.api.dependencies import build_services
 from quantsim.main import create_app
+from quantsim.persistence.models import AuditEvent
 from quantsim.shared.config import Settings
 
 
@@ -65,3 +68,29 @@ def test_audit_csv_export_uses_same_filters(tmp_path):
     lines = response.text.splitlines()
     assert lines[0].startswith("occurred_at,trace_id,sequence,event_type")
     assert any("trace-audit-api-1" in line for line in lines[1:])
+
+
+def test_audit_csv_export_streams_more_than_one_page(tmp_path):
+    settings = Settings(
+        database_path=tmp_path / "large-export.db",
+        backup_dir=tmp_path / "backups",
+    )
+    services = build_services(settings, persistent=True)
+    services.trading.repository.audit_events.extend(
+        AuditEvent(
+            audit_id=f"audit-export-{index:03d}",
+            trace_id=f"trace-export-{index:03d}",
+            sequence=1,
+            event_type="ORDER_CREATED",
+            occurred_at=datetime(2026, 7, 22, tzinfo=UTC)
+            + timedelta(seconds=index),
+            message=f"event {index}",
+        )
+        for index in range(501)
+    )
+    client = TestClient(create_app(settings, services=services))
+
+    response = client.get("/api/exports/audit.csv?event_type=ORDER_CREATED")
+
+    assert response.status_code == 200
+    assert len(response.text.splitlines()) == 502

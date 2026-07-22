@@ -2,6 +2,7 @@ import csv
 import io
 import json
 from collections.abc import Iterator
+from datetime import datetime
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
@@ -29,18 +30,23 @@ def export_audit(
     account_id: str | None = None,
     market: str | None = None,
     symbol: str | None = None,
+    order_id: str | None = None,
     event_type: str | None = None,
     result: str | None = None,
+    start: datetime | None = None,
+    end: datetime | None = None,
     app: ApplicationServices = Depends(services),
 ) -> StreamingResponse:
-    events = app.audit.list_events(
+    events = app.audit.iter_events(
         account_id=account_id,
         market=market,
         symbol=symbol,
+        order_id=order_id,
         event_type=event_type,
         result=result,
-        limit=500,
-    ).items
+        start=start,
+        end=end,
+    )
     rows = (
         [
             item.occurred_at.isoformat(),
