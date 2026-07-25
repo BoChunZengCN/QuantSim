@@ -61,3 +61,23 @@ def test_trading_collections_support_account_filter() -> None:
         assert client.get("/api/trading/orders?account_id=paper-usd").json() == []
         assert client.get("/api/trading/fills?account_id=paper-usd").json() == []
         assert client.get("/api/trading/positions?account_id=paper-usd").json() == []
+
+
+def test_duplicate_account_id_returns_conflict_without_overwriting_account() -> None:
+    with TestClient(create_app()) as client:
+        original = client.get("/api/trading/accounts/paper-usd").json()
+
+        response = client.post(
+            "/api/trading/accounts",
+            json={
+                "account_id": "paper-usd",
+                "name": "replacement",
+                "market": "US",
+                "currency": "USD",
+                "initial_cash": "1",
+            },
+        )
+
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "ACCOUNT_ALREADY_EXISTS"
+        assert client.get("/api/trading/accounts/paper-usd").json() == original

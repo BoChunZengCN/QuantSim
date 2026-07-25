@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import json
 from collections.abc import Iterator
 from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict
 
+from quantsim.persistence.errors import InvalidAuditQuery
 from quantsim.persistence.models import AuditEvent
 from quantsim.trading.repository import InMemoryTradingRepository
 
@@ -36,32 +38,34 @@ class AuditQueryService:
         cursor: str | None = None,
         limit: int = 100,
     ) -> AuditPage:
-        items = sorted(
-            self.repository.audit_events,
-            key=lambda item: (item.occurred_at, item.audit_id),
-            reverse=True,
-        )
-        filtered = [
-            item
-            for item in items
-            if (account_id is None or item.account_id == account_id)
-            and (market is None or item.market == market.strip().upper())
-            and (symbol is None or item.symbol == symbol.strip().upper())
-            and (order_id is None or item.order_id == order_id)
-            and (event_type is None or item.event_type == event_type)
-            and (result is None or item.result.value == result)
-            and (start is None or item.occurred_at >= start)
-            and (end is None or item.occurred_at <= end)
-        ]
+        self._validate_date_filter(start)
+        self._validate_date_filter(end)
+        decoded_cursor = None
         if cursor is not None:
-            cursor_key = self._decode_cursor(cursor)
-            filtered = [
-                item
-                for item in filtered
-                if (item.occurred_at, item.audit_id) < cursor_key
-            ]
-        page = filtered[:limit]
-        next_cursor = self._encode_cursor(page[-1]) if len(filtered) > limit else None
+            try:
+                decoded_cursor = self._decode_cursor(cursor)
+            except (
+                binascii.Error,
+                UnicodeDecodeError,
+                json.JSONDecodeError,
+                TypeError,
+                ValueError,
+            ) as error:
+                raise InvalidAuditQuery("invalid audit cursor") from error
+        items = self.repository.query_audit_events(
+            account_id=account_id,
+            market=market,
+            symbol=symbol,
+            order_id=order_id,
+            event_type=event_type,
+            result=result,
+            start=start,
+            end=end,
+            cursor=decoded_cursor,
+            limit=limit + 1,
+        )
+        page = items[:limit]
+        next_cursor = self._encode_cursor(page[-1]) if len(items) > limit else None
         return AuditPage(items=page, next_cursor=next_cursor)
 
     def iter_events(
@@ -110,7 +114,22 @@ class AuditQueryService:
     @staticmethod
     def _decode_cursor(cursor: str) -> tuple[datetime, str]:
         padding = "=" * (-len(cursor) % 4)
-        occurred_at, audit_id = json.loads(
+        payload = json.loads(
             base64.urlsafe_b64decode(cursor + padding).decode()
         )
-        return datetime.fromisoformat(occurred_at), audit_id
+        if (
+            not isinstance(payload, list)
+            or len(payload) != 2
+            or not isinstance(payload[0], str)
+            or not isinstance(payload[1], str)
+            or not payload[1]
+        ):
+            raise ValueError("invalid audit cursor payload")
+        occurred_at = datetime.fromisoformat(payload[0])
+        AuditQueryService._validate_date_filter(occurred_at)
+        return occurred_at, payload[1]
+
+    @staticmethod
+    def _validate_date_filter(value: datetime | None) -> None:
+        if value is not None and value.utcoffset() is None:
+            raise InvalidAuditQuery("audit date filters must include a timezone")

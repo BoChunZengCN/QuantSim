@@ -12,6 +12,7 @@ class PersistenceStatus(BaseModel):
     writable: bool
     file_size: int
     last_backup_at: datetime | None = None
+    error_code: str | None = None
 
 
 class AuditActorType(StrEnum):
@@ -70,3 +71,15 @@ class PositionLedgerEntry(BaseModel):
     quantity_after: Decimal
     occurred_at: datetime
     metadata: dict[str, object] = {}
+
+
+class MarketSnapshot(BaseModel):
+    snapshot_id: str
+    trace_id: str
+    account_id: str | None = None
+    order_id: str | None = None
+    market: str
+    symbol: str
+    snapshot_type: str
+    payload: dict[str, object]
+    occurred_at: datetime

@@ -1,10 +1,13 @@
+from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict
 
 from quantsim.api.dependencies import ApplicationServices
 from quantsim.api.router import services
+from quantsim.persistence.errors import PersistenceBackupFailed
 from quantsim.persistence.models import AuditActorType, AuditEvent, AuditResult
 from quantsim.trading.models import OrderRecoveryStatus
 
@@ -16,6 +19,8 @@ class BackupResult(BaseModel):
 
     path: Path
     size: int
+    audit_persisted: bool = True
+    warning_code: str | None = None
 
 
 def _database(app: ApplicationServices):
@@ -40,24 +45,71 @@ def create_backup(
     request: Request, app: ApplicationServices = Depends(services)
 ) -> BackupResult:
     database = _database(app)
-    target = database.backup()
     trace_id = request.state.request_id
+    try:
+        target = database.backup()
+    except Exception as error:
+        try:
+            with app.trading.repository.atomic():
+                _append_backup_audit(
+                    app,
+                    trace_id=trace_id,
+                    event_type="DATABASE_BACKUP_FAILED",
+                    result=AuditResult.FAILED,
+                    reason_code="PERSISTENCE_BACKUP_FAILED",
+                    message="local SQLite backup failed",
+                    metadata={"error": str(error)},
+                )
+        except Exception:
+            pass
+        raise PersistenceBackupFailed("local SQLite backup failed") from error
+
+    size = target.stat().st_size
+    try:
+        with app.trading.repository.atomic():
+            _append_backup_audit(
+                app,
+                trace_id=trace_id,
+                event_type="DATABASE_BACKUP_CREATED",
+                result=AuditResult.SUCCESS,
+                message="local SQLite backup created",
+                metadata={"path": str(target), "size": size},
+            )
+    except Exception:
+        return BackupResult(
+            path=target,
+            size=size,
+            audit_persisted=False,
+            warning_code="BACKUP_AUDIT_FAILED",
+        )
+    return BackupResult(path=target, size=size)
+
+
+def _append_backup_audit(
+    app: ApplicationServices,
+    *,
+    trace_id: str,
+    event_type: str,
+    result: AuditResult,
+    message: str,
+    metadata: dict[str, object],
+    reason_code: str | None = None,
+) -> None:
     sequence = 1 + sum(
         item.trace_id == trace_id for item in app.trading.repository.audit_events
     )
     app.trading.repository.audit_events.append(
         AuditEvent(
-            audit_id=target.stem,
+            audit_id=str(uuid4()),
             trace_id=trace_id,
             sequence=sequence,
-            event_type="DATABASE_BACKUP_CREATED",
-            occurred_at=database.status().last_backup_at,
+            event_type=event_type,
+            occurred_at=datetime.now(UTC),
             actor_type=AuditActorType.USER,
             actor_id="local-user",
-            result=AuditResult.SUCCESS,
-            message="local SQLite backup created",
-            metadata={"path": str(target), "size": target.stat().st_size},
+            result=result,
+            reason_code=reason_code,
+            message=message,
+            metadata=metadata,
         )
     )
-    app.trading.repository.flush()
-    return BackupResult(path=target, size=target.stat().st_size)

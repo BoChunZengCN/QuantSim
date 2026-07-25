@@ -58,6 +58,28 @@ def test_audit_filters_and_trace_endpoint(tmp_path):
     ]
 
 
+def test_malformed_audit_cursor_returns_stable_422(tmp_path):
+    client = client_with_order(tmp_path)
+
+    response = client.get("/api/audit/events", params={"cursor": "not-a-cursor"})
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "INVALID_AUDIT_QUERY"
+
+
+def test_timezone_naive_audit_date_filters_return_stable_422(tmp_path):
+    client = client_with_order(tmp_path)
+
+    for parameter in ("start", "end"):
+        response = client.get(
+            "/api/audit/events",
+            params={parameter: "2026-07-22T12:30:00"},
+        )
+
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == "INVALID_AUDIT_QUERY"
+
+
 def test_audit_csv_export_uses_same_filters(tmp_path):
     client = client_with_order(tmp_path)
 
@@ -88,9 +110,42 @@ def test_audit_csv_export_streams_more_than_one_page(tmp_path):
         )
         for index in range(501)
     )
+    services.trading.repository.flush()
+    services.trading.repository.audit_events.clear()
     client = TestClient(create_app(settings, services=services))
 
     response = client.get("/api/exports/audit.csv?event_type=ORDER_CREATED")
 
     assert response.status_code == 200
     assert len(response.text.splitlines()) == 502
+
+
+def test_ledger_csv_export_reads_database_after_memory_history_is_evicted(tmp_path):
+    settings = Settings(
+        database_path=tmp_path / "ledger-export.db",
+        backup_dir=tmp_path / "backups",
+    )
+    services = build_services(settings, persistent=True)
+    client = TestClient(create_app(settings, services=services))
+    created = client.post(
+        "/api/trading/orders",
+        json={
+            "client_request_id": "ledger-export-order",
+            "account_id": "paper-usd",
+            "market": "US",
+            "symbol": "AAPL",
+            "side": "BUY",
+            "order_type": "LIMIT",
+            "quantity": "1",
+            "limit_price": "100",
+        },
+    )
+    assert created.status_code == 201
+    services.trading.repository.cash_ledger.clear()
+
+    response = client.get("/api/exports/ledger.csv?account_id=paper-usd")
+
+    assert response.status_code == 200
+    lines = response.text.splitlines()
+    assert len(lines) == 2
+    assert "FREEZE" in lines[1]

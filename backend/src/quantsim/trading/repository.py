@@ -1,11 +1,19 @@
 import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
+from copy import deepcopy
+from datetime import datetime
 
-from quantsim.persistence.models import AuditEvent, CashLedgerEntry, PositionLedgerEntry
+from quantsim.persistence.models import (
+    AuditEvent,
+    CashLedgerEntry,
+    MarketSnapshot,
+    PositionLedgerEntry,
+)
 from quantsim.market_data.simulator import SimulatorState
 from quantsim.portfolio.models import DailyAccountSnapshot
-from quantsim.trading.models import Account, Fill, LedgerEntry, Order, Position
+from quantsim.trading.models import Account, Fill, LedgerEntry, Market, Order, Position
+from quantsim.trading.policy_config import MarketPolicyConfig
 
 
 class InMemoryTradingRepository:
@@ -23,11 +31,17 @@ class InMemoryTradingRepository:
         self.audit_events: list[AuditEvent] = []
         self.cash_ledger: list[CashLedgerEntry] = []
         self.position_ledger: list[PositionLedgerEntry] = []
+        self.market_snapshots: list[MarketSnapshot] = []
         self.simulator_states: dict[str, SimulatorState] = {}
         self.daily_snapshots: dict[tuple[str, str], DailyAccountSnapshot] = {}
+        self.policy_snapshots: dict[int, dict[Market, MarketPolicyConfig]] = {}
 
     def flush(self) -> None:
         """Persist current state when the repository has a durable backend."""
+
+    @property
+    def is_writable(self) -> bool:
+        return True
 
     @contextmanager
     def atomic(
@@ -46,8 +60,10 @@ class InMemoryTradingRepository:
             "audit_events": list(self.audit_events),
             "cash_ledger": list(self.cash_ledger),
             "position_ledger": list(self.position_ledger),
+            "market_snapshots": list(self.market_snapshots),
             "simulator_states": dict(self.simulator_states),
             "daily_snapshots": dict(self.daily_snapshots),
+            "policy_snapshots": deepcopy(self.policy_snapshots),
         }
         try:
             yield
@@ -64,6 +80,52 @@ class InMemoryTradingRepository:
         return sorted(
             (item for item in self.audit_events if item.trace_id == trace_id),
             key=lambda item: item.sequence,
+        )
+
+    def query_audit_events(
+        self,
+        *,
+        account_id: str | None = None,
+        market: str | None = None,
+        symbol: str | None = None,
+        order_id: str | None = None,
+        event_type: str | None = None,
+        result: str | None = None,
+        start: datetime | None = None,
+        end: datetime | None = None,
+        cursor: tuple[datetime, str] | None = None,
+        limit: int,
+    ) -> list[AuditEvent]:
+        items = sorted(
+            self.audit_events,
+            key=lambda item: (item.occurred_at, item.audit_id),
+            reverse=True,
+        )
+        return [
+            item
+            for item in items
+            if (account_id is None or item.account_id == account_id)
+            and (market is None or item.market == market.strip().upper())
+            and (symbol is None or item.symbol == symbol.strip().upper())
+            and (order_id is None or item.order_id == order_id)
+            and (event_type is None or item.event_type == event_type)
+            and (result is None or item.result.value == result)
+            and (start is None or item.occurred_at >= start)
+            and (end is None or item.occurred_at <= end)
+            and (
+                cursor is None
+                or (item.occurred_at, item.audit_id) < cursor
+            )
+        ][:limit]
+
+    def iter_cash_ledger(
+        self, *, account_id: str | None = None, batch_size: int = 500
+    ) -> Iterator[CashLedgerEntry]:
+        del batch_size
+        yield from (
+            item
+            for item in self.cash_ledger
+            if account_id is None or item.account_id == account_id
         )
 
     def save_simulator_state(self, state: SimulatorState) -> None:

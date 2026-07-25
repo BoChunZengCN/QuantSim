@@ -5,6 +5,8 @@ from pydantic import ValidationError
 
 from quantsim.trading.models import Market
 from quantsim.trading.policy_config import TradingPolicyRegistry
+from quantsim.trading.repository import InMemoryTradingRepository
+from quantsim.trading.service import TradingService
 
 
 def test_registry_has_distinct_cn_and_us_simulation_defaults() -> None:
@@ -47,3 +49,23 @@ def test_rejects_incompatible_exposure_and_cash_buffer() -> None:
         )
 
     assert registry.version == 1
+
+
+def test_policy_registry_rolls_back_when_repository_commit_fails() -> None:
+    class FailingFlushRepository(InMemoryTradingRepository):
+        fail_flush = False
+
+        def flush(self) -> None:
+            if self.fail_flush:
+                raise RuntimeError("forced policy persistence failure")
+
+    repository = FailingFlushRepository()
+    trading = TradingService(repository)
+    repository.fail_flush = True
+
+    with pytest.raises(RuntimeError, match="forced policy persistence failure"):
+        trading.update_policy(Market.US, {"slippage_bps": "100"})
+
+    assert trading.policies.version == 1
+    assert trading.policies.effective(Market.US).slippage_bps == Decimal("2")
+    assert max(repository.policy_snapshots) == 1

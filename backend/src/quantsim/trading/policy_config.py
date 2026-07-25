@@ -89,6 +89,24 @@ class TradingPolicyRegistry:
     def snapshot(self, version: int, market: Market) -> MarketPolicyConfig:
         return self._snapshots[version][market]
 
+    def snapshots(self) -> dict[int, dict[Market, MarketPolicyConfig]]:
+        return deepcopy(self._snapshots)
+
+    def hydrate(
+        self,
+        snapshots: dict[int, dict[Market, MarketPolicyConfig]],
+        *,
+        audits: list[TradingConfigAudit] | None = None,
+    ) -> None:
+        if not snapshots:
+            return
+        latest = max(snapshots)
+        self._snapshots = deepcopy(snapshots)
+        self.version = latest
+        self._markets = deepcopy(self._snapshots[latest])
+        if audits is not None:
+            self.audits = list(audits)
+
     def update_market(
         self, market: Market, changes: dict[str, object]
     ) -> TradingConfigAudit:

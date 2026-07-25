@@ -80,4 +80,50 @@ describe("persistent trading workspaces", () => {
     expect(traceActions).toHaveLength(2)
     expect(traceActions[0].text()).toContain("查看追踪")
   })
+
+  it("renders audit date and order filters with cursor pagination", async () => {
+    const store = usePlatformStore()
+    store.loadTrading = vi.fn().mockResolvedValue(undefined)
+    store.loadAuditEvents = vi.fn().mockResolvedValue(undefined)
+    store.loadMoreAuditEvents = vi.fn().mockResolvedValue(undefined)
+    store.auditNextCursor = "cursor-1"
+
+    const audit = mount(AuditView)
+    await vi.waitFor(() => expect(store.loadAuditEvents).toHaveBeenCalled())
+
+    expect(audit.find('[data-testid="audit-filter-order-id"]').exists()).toBe(true)
+    expect(audit.find('[data-testid="audit-filter-start"]').exists()).toBe(true)
+    expect(audit.find('[data-testid="audit-filter-end"]').exists()).toBe(true)
+
+    await audit.get('[data-testid="audit-load-more"]').trigger("click")
+    expect(store.loadMoreAuditEvents).toHaveBeenCalledOnce()
+  })
+
+  it("renders before and after state in the audit trace", async () => {
+    const store = usePlatformStore()
+    store.loadTrading = vi.fn().mockResolvedValue(undefined)
+    store.loadAuditEvents = vi.fn().mockResolvedValue(undefined)
+    store.activeTrace = [
+      {
+        audit_id: "audit-diff-1",
+        trace_id: "trace-diff-1",
+        sequence: 1,
+        occurred_at: "2026-07-22T00:00:00Z",
+        event_type: "ORDER_FILLED",
+        result: "SUCCESS",
+        message: "filled",
+        before_state: { status: "OPEN" },
+        after_state: { status: "FILLED" },
+        metadata: {},
+      },
+    ] as never
+
+    const audit = mount(AuditView)
+    await vi.waitFor(() => expect(store.loadAuditEvents).toHaveBeenCalled())
+
+    expect(audit.text()).toContain("变更前")
+    expect(audit.text()).toContain("OPEN")
+    expect(audit.text()).toContain("变更后")
+    expect(audit.text()).toContain("FILLED")
+  })
 })

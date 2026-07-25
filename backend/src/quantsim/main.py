@@ -8,6 +8,7 @@ from quantsim.api.dependencies import ApplicationServices, build_services
 from quantsim.api.errors import (
     configuration_validation_handler,
     invalid_transition_handler,
+    persistence_error_handler,
     source_not_found_handler,
     trading_error_handler,
 )
@@ -19,6 +20,7 @@ from quantsim.api.system_router import router as system_router
 from quantsim.api.trading_router import router as trading_router
 from quantsim.api.websocket import router as websocket_router
 from quantsim.market_data.service import InvalidSourceTransition, SourceNotFound
+from quantsim.persistence.errors import PersistenceError
 from quantsim.shared.config import Settings, get_settings
 from quantsim.trading.errors import TradingError
 
@@ -53,6 +55,7 @@ def create_app(
     app.add_exception_handler(SourceNotFound, source_not_found_handler)
     app.add_exception_handler(ValidationError, configuration_validation_handler)
     app.add_exception_handler(TradingError, trading_error_handler)
+    app.add_exception_handler(PersistenceError, persistence_error_handler)
     app.include_router(api_router)
     app.include_router(portfolio_router)
     app.include_router(audit_router)

@@ -293,6 +293,19 @@ export const usePlatformStore = defineStore("platform", {
       this.auditEvents = page.items
       this.auditNextCursor = page.next_cursor
     },
+    async loadMoreAuditEvents(filters: Record<string, string>) {
+      if (!this.auditNextCursor) return
+      const params = new URLSearchParams()
+      Object.entries(filters).forEach(([key, value]) => {
+        if (value) params.set(key, value)
+      })
+      params.set("cursor", this.auditNextCursor)
+      const page = await this.request<AuditPage>(
+        `/api/audit/events?${params.toString()}`,
+      )
+      this.auditEvents.push(...page.items)
+      this.auditNextCursor = page.next_cursor
+    },
     async loadTrace(traceId: string) {
       this.activeTrace = await this.request<AuditEvent[]>(
         `/api/audit/traces/${encodeURIComponent(traceId)}`,

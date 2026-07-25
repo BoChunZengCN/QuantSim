@@ -59,6 +59,17 @@ async def test_limit_buy_freezes_cash_and_cancel_releases_it() -> None:
 
     assert cancelled.status is OrderStatus.CANCELLED
     assert trading.get_account("paper-usd").frozen_cash == Decimal("0")
+    entries = [
+        item
+        for item in trading.repository.cash_ledger
+        if item.order_id == order.order_id
+    ]
+    assert [
+        (item.entry_type, item.amount, item.balance_after) for item in entries
+    ] == [
+        ("FREEZE", Decimal("-1001"), Decimal("98999")),
+        ("UNFREEZE", Decimal("1001"), Decimal("100000")),
+    ]
 
 
 @pytest.mark.asyncio
@@ -96,10 +107,44 @@ async def test_insufficient_cash_rejects_order() -> None:
 @pytest.mark.asyncio
 async def test_client_request_id_is_idempotent() -> None:
     trading = service()
-    await trading.submit_order(limit_buy(), now=NOW)
+    created = await trading.submit_order(limit_buy(), now=NOW)
+    before = (
+        len(trading.list_orders()),
+        len(trading.repository.audit_events),
+        len(trading.repository.cash_ledger),
+        trading.get_account("paper-usd"),
+    )
+
+    retried = await trading.submit_order(limit_buy(), now=NOW)
+
+    assert retried == created
+    assert (
+        len(trading.list_orders()),
+        len(trading.repository.audit_events),
+        len(trading.repository.cash_ledger),
+        trading.get_account("paper-usd"),
+    ) == before
+
+
+@pytest.mark.asyncio
+async def test_client_request_id_rejects_conflicting_payload() -> None:
+    trading = service()
+    created = await trading.submit_order(limit_buy(), now=NOW)
+    before = (
+        len(trading.repository.audit_events),
+        len(trading.repository.cash_ledger),
+        trading.get_account("paper-usd"),
+    )
 
     with pytest.raises(DuplicateRequest):
-        await trading.submit_order(limit_buy(), now=NOW)
+        await trading.submit_order(limit_buy(quantity="9"), now=NOW)
+
+    assert trading.list_orders() == [created]
+    assert (
+        len(trading.repository.audit_events),
+        len(trading.repository.cash_ledger),
+        trading.get_account("paper-usd"),
+    ) == before
 
 
 @pytest.mark.asyncio
@@ -132,3 +177,14 @@ async def test_sell_order_freezes_position_and_cancel_releases_it() -> None:
     await trading.cancel_order(order.order_id, now=NOW)
 
     assert trading.get_position("paper-usd", Market.US, "AAPL").frozen_quantity == 0
+    entries = [
+        item
+        for item in trading.repository.position_ledger
+        if item.order_id == order.order_id
+    ]
+    assert [
+        (item.entry_type, item.quantity, item.quantity_after) for item in entries
+    ] == [
+        ("FREEZE", Decimal("-4"), Decimal("6")),
+        ("UNFREEZE", Decimal("4"), Decimal("10")),
+    ]

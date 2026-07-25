@@ -92,11 +92,7 @@ def export_ledger(
     account_id: str | None = None,
     app: ApplicationServices = Depends(services),
 ) -> StreamingResponse:
-    entries = [
-        item
-        for item in app.trading.repository.cash_ledger
-        if account_id is None or item.account_id == account_id
-    ]
+    entries = app.trading.repository.iter_cash_ledger(account_id=account_id)
     rows = (
         [
             item.occurred_at.isoformat(),

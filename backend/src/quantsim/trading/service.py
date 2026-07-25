@@ -10,11 +10,13 @@ from quantsim.persistence.models import (
     AuditEvent,
     AuditResult,
     CashLedgerEntry,
+    MarketSnapshot,
     PositionLedgerEntry,
 )
 
 from quantsim.trading.costs import CostCalculator, FeeBreakdown
 from quantsim.trading.errors import (
+    AccountAlreadyExists,
     AccountMarketMismatch,
     AccountNotFound,
     DuplicateRequest,
@@ -109,26 +111,31 @@ class TradingService:
         self.repository = repository
         self.events = events or InMemoryTradingEventBus()
         self.policies = policies or TradingPolicyRegistry()
+        if self.repository.policy_snapshots:
+            self.policies.hydrate(self.repository.policy_snapshots)
+        else:
+            self.repository.policy_snapshots = self.policies.snapshots()
         self.costs = CostCalculator()
         self._bootstrap()
 
     def _bootstrap(self) -> None:
-        if self.repository.accounts:
+        if self.repository.accounts or not self.repository.is_writable:
             return
-        self.create_account(
-            account_id="paper-usd",
-            name="美股模拟账户",
-            market=Market.US,
-            currency=Currency.USD,
-            initial_cash=Decimal("100000.00"),
-        )
-        self.create_account(
-            account_id="paper-cny",
-            name="A股模拟账户",
-            market=Market.CN,
-            currency=Currency.CNY,
-            initial_cash=Decimal("100000.00"),
-        )
+        with self.repository.atomic():
+            self._create_account(
+                account_id="paper-usd",
+                name="美股模拟账户",
+                market=Market.US,
+                currency=Currency.USD,
+                initial_cash=Decimal("100000.00"),
+            )
+            self._create_account(
+                account_id="paper-cny",
+                name="A股模拟账户",
+                market=Market.CN,
+                currency=Currency.CNY,
+                initial_cash=Decimal("100000.00"),
+            )
 
     @atomic_sync
     def create_account(
@@ -140,6 +147,25 @@ class TradingService:
         currency: Currency,
         initial_cash: Decimal,
     ) -> Account:
+        return self._create_account(
+            account_id=account_id,
+            name=name,
+            market=market,
+            currency=currency,
+            initial_cash=initial_cash,
+        )
+
+    def _create_account(
+        self,
+        *,
+        account_id: str,
+        name: str,
+        market: Market,
+        currency: Currency,
+        initial_cash: Decimal,
+    ) -> Account:
+        if account_id in self.repository.accounts:
+            raise AccountAlreadyExists(account_id)
         expected = Currency.USD if market is Market.US else Currency.CNY
         if currency is not expected:
             raise AccountMarketMismatch(f"{market} accounts require {expected}")
@@ -267,6 +293,11 @@ class TradingService:
         active_trace = trace_id or str(uuid4())
         async with self.repository.lock:
             if command.client_request_id in self.repository.request_ids:
+                existing = self.repository.orders[
+                    self.repository.request_ids[command.client_request_id]
+                ]
+                if self._same_order_request(existing, command):
+                    return existing
                 raise DuplicateRequest(command.client_request_id)
             account = self.get_account(command.account_id)
             if account.market is not command.market:
@@ -285,6 +316,15 @@ class TradingService:
                     rejected_at=timestamp,
                 )
                 self.repository.rejections.append(audit)
+                self._market_snapshot(
+                    trace_id=active_trace,
+                    snapshot_type="REJECTION",
+                    occurred_at=timestamp,
+                    account_id=command.account_id,
+                    market=command.market,
+                    symbol=command.symbol,
+                    payload=command.model_dump(mode="json"),
+                )
                 self._audit(
                     trace_id=active_trace,
                     event_type="ORDER_REJECTED",
@@ -349,14 +389,39 @@ class TradingService:
                     command.market.value,
                     command.symbol,
                 )
-                self.repository.positions[position_key] = frozen_position.model_copy(
+                updated_position = frozen_position.model_copy(
                     update={
                         "frozen_quantity": frozen_position.frozen_quantity
                         + command.quantity
                     }
                 )
+                self.repository.positions[position_key] = updated_position
+                self.repository.position_ledger.append(
+                    PositionLedgerEntry(
+                        entry_id=str(uuid4()),
+                        trace_id=active_trace,
+                        account_id=order.account_id,
+                        market=order.market.value,
+                        symbol=order.symbol,
+                        order_id=order.order_id,
+                        entry_type="FREEZE",
+                        quantity=-command.quantity,
+                        quantity_after=updated_position.available_quantity,
+                        occurred_at=timestamp,
+                    )
+                )
             self.repository.orders[order.order_id] = order
             self.repository.request_ids[command.client_request_id] = order.order_id
+            self._market_snapshot(
+                trace_id=active_trace,
+                snapshot_type="ORDER",
+                occurred_at=timestamp,
+                account_id=order.account_id,
+                order_id=order.order_id,
+                market=order.market,
+                symbol=order.symbol,
+                payload=command.model_dump(mode="json"),
+            )
             self._audit(
                 trace_id=active_trace,
                 event_type="ORDER_PREVIEWED",
@@ -430,14 +495,42 @@ class TradingService:
                 self.repository.accounts[account.account_id] = account.model_copy(
                     update={"frozen_cash": account.frozen_cash - order.reserved_cash}
                 )
+                updated_account = self.repository.accounts[account.account_id]
+                self.repository.cash_ledger.append(
+                    CashLedgerEntry(
+                        entry_id=str(uuid4()),
+                        trace_id=order.trace_id or order.order_id,
+                        account_id=order.account_id,
+                        order_id=order.order_id,
+                        entry_type="UNFREEZE",
+                        amount=order.reserved_cash,
+                        balance_after=updated_account.available_cash,
+                        occurred_at=timestamp,
+                    )
+                )
             else:
                 key = (order.account_id, order.market.value, order.symbol)
                 position = self.repository.positions[key]
-                self.repository.positions[key] = position.model_copy(
+                updated_position = position.model_copy(
                     update={
                         "frozen_quantity": position.frozen_quantity
                         - order.remaining_quantity
                     }
+                )
+                self.repository.positions[key] = updated_position
+                self.repository.position_ledger.append(
+                    PositionLedgerEntry(
+                        entry_id=str(uuid4()),
+                        trace_id=order.trace_id or order.order_id,
+                        account_id=order.account_id,
+                        market=order.market.value,
+                        symbol=order.symbol,
+                        order_id=order.order_id,
+                        entry_type="UNFREEZE",
+                        quantity=order.remaining_quantity,
+                        quantity_after=updated_position.available_quantity,
+                        occurred_at=timestamp,
+                    )
                 )
             cancelled = order.cancel(timestamp)
             self.repository.orders[order_id] = cancelled
@@ -568,6 +661,16 @@ class TradingService:
                 self.repository.orders[order.order_id] = updated_order
                 self.repository.fills.append(fill)
                 trace = order.trace_id or order.order_id
+                self._market_snapshot(
+                    trace_id=trace,
+                    snapshot_type="FILL",
+                    occurred_at=quote.received_timestamp,
+                    account_id=order.account_id,
+                    order_id=order.order_id,
+                    market=order.market,
+                    symbol=order.symbol,
+                    payload=quote.model_dump(mode="json"),
+                )
                 updated_account = self.repository.accounts[account.account_id]
                 updated_position = self.repository.positions[
                     (order.account_id, order.market.value, order.symbol)
@@ -767,11 +870,21 @@ class TradingService:
             )
             return changed
 
-    @atomic_sync
     def update_policy(
         self, market: Market, changes: dict[str, object]
     ) -> TradingConfigAudit:
-        audit = self.policies.update_market(market, changes)
+        previous_snapshots = self.policies.snapshots()
+        previous_audits = list(self.policies.audits)
+        try:
+            with self.repository.atomic():
+                audit = self.policies.update_market(market, changes)
+                self.repository.policy_snapshots = self.policies.snapshots()
+        except Exception:
+            self.policies.hydrate(
+                previous_snapshots,
+                audits=previous_audits,
+            )
+            raise
         self.events.publish("trading_config_updated", audit)
         return audit
 
@@ -814,5 +927,43 @@ class TradingService:
                 before_state=before_state,
                 after_state=after_state,
                 metadata=metadata or {},
+            )
+        )
+
+    @staticmethod
+    def _same_order_request(order: Order, command: SubmitOrder) -> bool:
+        return (
+            order.account_id == command.account_id
+            and order.market is command.market
+            and order.symbol == command.symbol
+            and order.side is command.side
+            and order.order_type is command.order_type
+            and order.quantity == command.quantity
+            and order.limit_price == command.limit_price
+        )
+
+    def _market_snapshot(
+        self,
+        *,
+        trace_id: str,
+        snapshot_type: str,
+        occurred_at: datetime,
+        account_id: str,
+        market: Market,
+        symbol: str,
+        payload: dict[str, object],
+        order_id: str | None = None,
+    ) -> None:
+        self.repository.market_snapshots.append(
+            MarketSnapshot(
+                snapshot_id=str(uuid4()),
+                trace_id=trace_id,
+                account_id=account_id,
+                order_id=order_id,
+                market=market.value,
+                symbol=symbol,
+                snapshot_type=snapshot_type,
+                payload=payload,
+                occurred_at=occurred_at,
             )
         )

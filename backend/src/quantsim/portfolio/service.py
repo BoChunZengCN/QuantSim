@@ -8,7 +8,7 @@ from quantsim.portfolio.models import (
     PortfolioSummary,
     ValuedPosition,
 )
-from quantsim.trading.models import Market
+from quantsim.trading.models import Market, OrderSide
 from quantsim.trading.repository import InMemoryTradingRepository
 
 MARKET_TIMEZONES = {
@@ -22,6 +22,7 @@ class PortfolioService:
         self.repository = repository
 
     def positions(self, account_id: str) -> list[ValuedPosition]:
+        realized_by_symbol = self._realized_pnl_by_symbol(account_id)
         positions = [
             item
             for item in self.repository.positions.values()
@@ -50,7 +51,10 @@ class PortfolioService:
                     current_price=price,
                     market_value=market_value,
                     unrealized_pnl=position.unrealized_pnl,
-                    realized_pnl=position.realized_pnl,
+                    realized_pnl=realized_by_symbol.get(
+                        (position.market.value, position.symbol),
+                        position.realized_pnl,
+                    ),
                     return_percent=return_percent,
                 )
             )
@@ -65,7 +69,17 @@ class PortfolioService:
         unrealized = sum(
             (item.unrealized_pnl for item in positions), Decimal("0")
         )
-        realized = sum((item.realized_pnl for item in positions), Decimal("0"))
+        realized_by_symbol = self._realized_pnl_by_symbol(account_id)
+        realized = sum(realized_by_symbol.values(), Decimal("0"))
+        realized += sum(
+            (
+                item.realized_pnl
+                for item in self.repository.positions.values()
+                if item.account_id == account_id
+                and (item.market.value, item.symbol) not in realized_by_symbol
+            ),
+            Decimal("0"),
+        )
         fees = sum(
             (
                 Decimal(str(item.metadata.get("fees", "0")))
@@ -78,8 +92,27 @@ class PortfolioService:
         initial_cash = account.initial_cash or account.cash_balance
         cumulative_pnl = total_assets - initial_cash
         snapshots = self.daily_snapshots(account_id)
+        quote_dates = [
+            item.received_timestamp.astimezone(
+                MARKET_TIMEZONES[account.market]
+            ).date()
+            for item in self.repository.quotes.values()
+            if item.market == account.market.value
+        ]
+        current_market_date = max(
+            quote_dates + ([snapshots[-1].market_date] if snapshots else []),
+            default=None,
+        )
+        previous_snapshots = [
+            item
+            for item in snapshots
+            if current_market_date is not None
+            and item.market_date < current_market_date
+        ]
         daily_pnl = (
-            total_assets - snapshots[-1].total_assets if snapshots else Decimal("0")
+            total_assets - previous_snapshots[-1].total_assets
+            if previous_snapshots
+            else Decimal("0")
         )
         return PortfolioSummary(
             account_id=account.account_id,
@@ -149,3 +182,36 @@ class PortfolioService:
             ),
             key=lambda item: item.market_date,
         )
+
+    def _realized_pnl_by_symbol(
+        self, account_id: str
+    ) -> dict[tuple[str, str], Decimal]:
+        holdings: dict[tuple[str, str], tuple[Decimal, Decimal]] = {}
+        realized: dict[tuple[str, str], Decimal] = {}
+        for fill in self.repository.fills:
+            if fill.account_id != account_id:
+                continue
+            key = (fill.market.value, fill.symbol)
+            quantity, cost_basis = holdings.get(
+                key, (Decimal("0"), Decimal("0"))
+            )
+            if fill.side is OrderSide.BUY:
+                holdings[key] = (
+                    quantity + fill.quantity,
+                    cost_basis + fill.price * fill.quantity + fill.total_fee,
+                )
+                realized.setdefault(key, Decimal("0"))
+                continue
+            if quantity <= 0:
+                continue
+            allocated_cost = cost_basis * fill.quantity / quantity
+            proceeds = fill.price * fill.quantity - fill.total_fee
+            realized[key] = realized.get(key, Decimal("0")) + proceeds - allocated_cost
+            remaining_quantity = quantity - fill.quantity
+            holdings[key] = (
+                remaining_quantity,
+                cost_basis - allocated_cost
+                if remaining_quantity
+                else Decimal("0"),
+            )
+        return realized

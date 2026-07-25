@@ -171,6 +171,15 @@ MIGRATIONS = (
             ON audit_events(account_id, market, symbol, event_type, result);
         """,
     ),
+    Migration(
+        version=2,
+        sql="""
+        CREATE INDEX IF NOT EXISTS idx_cash_ledger_cursor
+            ON cash_ledger(occurred_at, entry_id);
+        CREATE INDEX IF NOT EXISTS idx_cash_ledger_account_cursor
+            ON cash_ledger(account_id, occurred_at, entry_id);
+        """,
+    ),
 )
 
 LATEST_SCHEMA_VERSION = MIGRATIONS[-1].version

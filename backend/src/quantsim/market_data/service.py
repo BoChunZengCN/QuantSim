@@ -153,7 +153,14 @@ class SourceService:
             source_id, {SourceState.PAUSED}, SourceState.RUNNING, idempotent=SourceState.RUNNING
         )
         record = self._record(source_id)
-        if record.running is not None:
+        if (
+            self._event_handler is not None
+            and (record.task is None or record.task.done())
+        ):
+            record.running = asyncio.Event()
+            record.running.set()
+            record.task = asyncio.create_task(self._produce(record))
+        elif record.running is not None:
             record.running.set()
         self._persist(record)
         return snapshot

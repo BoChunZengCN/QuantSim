@@ -1,3 +1,4 @@
+import asyncio
 from decimal import Decimal
 
 from quantsim.market_data.models import QuoteEvent, TradeEvent
@@ -6,6 +7,13 @@ from quantsim.persistence.database import Database
 from quantsim.persistence.repository import SqliteTradingRepository
 from quantsim.api.dependencies import build_services
 from quantsim.shared.config import Settings
+from quantsim.trading.models import (
+    Market,
+    OrderSide,
+    OrderStatus,
+    OrderType,
+    SubmitOrder,
+)
 
 
 async def take(
@@ -87,3 +95,59 @@ async def test_application_restores_saved_source_as_paused(tmp_path):
     assert snapshots[0].id == "restored-source"
     assert snapshots[0].state.value == "paused"
     assert snapshots[0].symbols == ("AAPL",)
+
+
+async def test_restarted_application_routes_next_resumed_quote_to_trading(tmp_path):
+    settings = Settings(
+        database_path=tmp_path / "application-routing.db",
+        backup_dir=tmp_path / "backups",
+    )
+    first = build_services(settings, persistent=True)
+    source = MockDataSource(
+        SourceConfig(
+            id="restored-source",
+            name="Restored Source",
+            market="US",
+            symbols=["AAPL"],
+            events_per_second=1000,
+            seed=17,
+        )
+    )
+    await take(source, 2)
+    first.trading.repository.save_simulator_state(
+        source.export_state(source_status="running")
+    )
+    order = await first.trading.submit_order(
+        SubmitOrder(
+            client_request_id="restored-source-order",
+            account_id="paper-usd",
+            market=Market.US,
+            symbol="AAPL",
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            quantity=Decimal("1"),
+            limit_price=Decimal("200"),
+        )
+    )
+
+    restarted = build_services(settings, persistent=True)
+    await restarted.routing.assign("US", "AAPL", "restored-source")
+    await restarted.trading.resume_recovered_orders(
+        [order.order_id],
+        trace_id="resume-source-order",
+    )
+    fill_seen = asyncio.Event()
+    restarted.trading_events.subscribe(
+        lambda event_type, _: fill_seen.set()
+        if event_type == "fill_created"
+        else None
+    )
+
+    await restarted.sources.resume("restored-source")
+    try:
+        await asyncio.wait_for(fill_seen.wait(), timeout=1)
+    finally:
+        await restarted.sources.stop("restored-source")
+
+    assert restarted.trading.get_order(order.order_id).status is OrderStatus.FILLED
+    assert restarted.trading.get_quote(Market.US, "AAPL").sequence == 3

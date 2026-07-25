@@ -2,8 +2,28 @@ from __future__ import annotations
 
 import sqlite3
 
+import pytest
+
 from quantsim.persistence.database import Database
 from quantsim.persistence.migrations import LATEST_SCHEMA_VERSION
+
+
+class CountingBusyDatabase(Database):
+    busy_retries = 2
+    busy_retry_delay = 0
+
+    def __init__(self, path, backup_dir):
+        super().__init__(path, backup_dir)
+        self.begin_attempts = 0
+
+    def connect(self):
+        connection = super().connect()
+        connection.execute("PRAGMA busy_timeout = 0")
+        return connection
+
+    def _begin_immediate(self, connection):
+        self.begin_attempts += 1
+        return super()._begin_immediate(connection)
 
 
 def test_migrate_is_idempotent(tmp_path):
@@ -63,3 +83,22 @@ def test_backup_creates_readable_copy(tmp_path):
         assert connection.execute("PRAGMA user_version").fetchone()[0] == (
             LATEST_SCHEMA_VERSION
         )
+
+
+def test_busy_transaction_retries_are_bounded_and_translated(tmp_path):
+    database = CountingBusyDatabase(
+        tmp_path / "busy.db", tmp_path / "backups"
+    )
+    database.migrate()
+    locker = database.connect()
+    locker.execute("BEGIN IMMEDIATE")
+    try:
+        with pytest.raises(Exception) as caught:
+            with database.transaction():
+                pass
+    finally:
+        locker.rollback()
+        locker.close()
+
+    assert getattr(caught.value, "code", None) == "PERSISTENCE_BUSY"
+    assert database.begin_attempts == 3

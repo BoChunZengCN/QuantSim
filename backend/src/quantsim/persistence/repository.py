@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import UTC, datetime
 import json
 
@@ -7,16 +8,26 @@ from quantsim.market_data.models import QuoteEvent
 from quantsim.market_data.simulator import SimulatorState
 from quantsim.persistence.codec import dump_model
 from quantsim.persistence.database import Database
-from quantsim.persistence.models import AuditEvent, CashLedgerEntry, PositionLedgerEntry
+from quantsim.persistence.errors import (
+    PersistenceMigrationFailed,
+)
+from quantsim.persistence.models import (
+    AuditEvent,
+    CashLedgerEntry,
+    MarketSnapshot,
+    PositionLedgerEntry,
+)
 from quantsim.portfolio.models import DailyAccountSnapshot
 from quantsim.trading.models import (
     Account,
     Fill,
+    Market,
     Order,
     OrderRecoveryStatus,
     OrderStatus,
     Position,
 )
+from quantsim.trading.policy_config import MarketPolicyConfig
 from quantsim.trading.repository import InMemoryTradingRepository
 
 
@@ -24,8 +35,30 @@ class SqliteTradingRepository(InMemoryTradingRepository):
     def __init__(self, database: Database) -> None:
         super().__init__()
         self.database = database
-        self.database.migrate()
+        self._committed_lengths = {
+            "fills": 0,
+            "audit_events": 0,
+            "cash_ledger": 0,
+            "position_ledger": 0,
+            "market_snapshots": 0,
+        }
+        self._committed_state: dict[str, dict[object, str]] = {}
+        existed = self.database.path.exists()
+        try:
+            self.database.migrate()
+        except PersistenceMigrationFailed:
+            if not existed:
+                raise
+        except Exception as error:
+            translated = PersistenceMigrationFailed(str(error))
+            self.database.mark_degraded(translated)
+            if not existed:
+                raise translated from error
         self._load()
+
+    @property
+    def is_writable(self) -> bool:
+        return self.database.write_available
 
     def _load(self) -> None:
         with self.database.connect() as connection:
@@ -54,31 +87,7 @@ class SqliteTradingRepository(InMemoryTradingRepository):
             for row in connection.execute(
                 "SELECT * FROM audit_events ORDER BY occurred_at, audit_id"
             ):
-                self.audit_events.append(
-                    AuditEvent(
-                        audit_id=row["audit_id"],
-                        trace_id=row["trace_id"],
-                        sequence=row["sequence"],
-                        event_type=row["event_type"],
-                        occurred_at=row["occurred_at"],
-                        actor_type=row["actor_type"],
-                        actor_id=row["actor_id"],
-                        account_id=row["account_id"],
-                        market=row["market"],
-                        symbol=row["symbol"],
-                        order_id=row["order_id"],
-                        result=row["result"],
-                        reason_code=row["reason_code"],
-                        message=row["message"],
-                        before_state=json.loads(row["before_state"])
-                        if row["before_state"]
-                        else None,
-                        after_state=json.loads(row["after_state"])
-                        if row["after_state"]
-                        else None,
-                        metadata=json.loads(row["metadata"]),
-                    )
-                )
+                self.audit_events.append(self._audit_event(row))
             for row in connection.execute(
                 "SELECT payload FROM cash_ledger ORDER BY occurred_at, entry_id"
             ):
@@ -89,6 +98,12 @@ class SqliteTradingRepository(InMemoryTradingRepository):
                 self.position_ledger.append(
                     PositionLedgerEntry.model_validate_json(row["payload"])
                 )
+            for row in connection.execute(
+                "SELECT payload FROM market_snapshots ORDER BY occurred_at, snapshot_id"
+            ):
+                self.market_snapshots.append(
+                    MarketSnapshot.model_validate_json(row["payload"])
+                )
             for row in connection.execute("SELECT payload FROM simulator_states"):
                 state = SimulatorState.model_validate_json(row["payload"])
                 self.simulator_states[state.source_id] = state
@@ -96,21 +111,163 @@ class SqliteTradingRepository(InMemoryTradingRepository):
                 snapshot = DailyAccountSnapshot.model_validate_json(row["payload"])
                 key = (snapshot.account_id, snapshot.market_date.isoformat())
                 self.daily_snapshots[key] = snapshot
-        if recovery_updates:
+            for row in connection.execute(
+                "SELECT version, market, payload FROM policy_snapshots "
+                "ORDER BY version, market"
+            ):
+                self.policy_snapshots.setdefault(row["version"], {})[
+                    Market(row["market"])
+                ] = MarketPolicyConfig.model_validate_json(row["payload"])
+        self._committed_state = self._state_payloads()
+        for order in recovery_updates:
+            self._committed_state["orders"].pop(order.order_id, None)
+        self._committed_lengths = self._append_lengths()
+        if recovery_updates and self.is_writable:
             self.flush()
+
+    def query_audit_events(
+        self,
+        *,
+        account_id: str | None = None,
+        market: str | None = None,
+        symbol: str | None = None,
+        order_id: str | None = None,
+        event_type: str | None = None,
+        result: str | None = None,
+        start: datetime | None = None,
+        end: datetime | None = None,
+        cursor: tuple[datetime, str] | None = None,
+        limit: int,
+    ) -> list[AuditEvent]:
+        clauses: list[str] = []
+        parameters: list[object] = []
+        for column, value in (
+            ("account_id", account_id),
+            ("market", market.strip().upper() if market is not None else None),
+            ("symbol", symbol.strip().upper() if symbol is not None else None),
+            ("order_id", order_id),
+            ("event_type", event_type),
+            ("result", result),
+        ):
+            if value is not None:
+                clauses.append(f"{column} = ?")
+                parameters.append(value)
+        if start is not None:
+            clauses.append("occurred_at >= ?")
+            parameters.append(start.isoformat())
+        if end is not None:
+            clauses.append("occurred_at <= ?")
+            parameters.append(end.isoformat())
+        if cursor is not None:
+            clauses.append("(occurred_at, audit_id) < (?, ?)")
+            parameters.extend((cursor[0].isoformat(), cursor[1]))
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        parameters.append(limit)
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM audit_events"
+                f"{where} ORDER BY occurred_at DESC, audit_id DESC LIMIT ?",
+                parameters,
+            ).fetchall()
+        return [self._audit_event(row) for row in rows]
+
+    def get_trace(self, trace_id: str) -> list[AuditEvent]:
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM audit_events WHERE trace_id = ? "
+                "ORDER BY sequence, audit_id",
+                (trace_id,),
+            ).fetchall()
+        return [self._audit_event(row) for row in rows]
+
+    def iter_cash_ledger(
+        self, *, account_id: str | None = None, batch_size: int = 500
+    ) -> Iterator[CashLedgerEntry]:
+        cursor: tuple[str, str] | None = None
+        while True:
+            clauses: list[str] = []
+            parameters: list[object] = []
+            if account_id is not None:
+                clauses.append("account_id = ?")
+                parameters.append(account_id)
+            if cursor is not None:
+                clauses.append("(occurred_at, entry_id) > (?, ?)")
+                parameters.extend(cursor)
+            where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+            parameters.append(batch_size)
+            with self.database.connect() as connection:
+                rows = connection.execute(
+                    "SELECT entry_id, occurred_at, payload FROM cash_ledger"
+                    f"{where} ORDER BY occurred_at, entry_id LIMIT ?",
+                    parameters,
+                ).fetchall()
+            if not rows:
+                return
+            for row in rows:
+                yield CashLedgerEntry.model_validate_json(row["payload"])
+            cursor = (rows[-1]["occurred_at"], rows[-1]["entry_id"])
+
+    @staticmethod
+    def _audit_event(row) -> AuditEvent:
+        return AuditEvent(
+            audit_id=row["audit_id"],
+            trace_id=row["trace_id"],
+            sequence=row["sequence"],
+            event_type=row["event_type"],
+            occurred_at=row["occurred_at"],
+            actor_type=row["actor_type"],
+            actor_id=row["actor_id"],
+            account_id=row["account_id"],
+            market=row["market"],
+            symbol=row["symbol"],
+            order_id=row["order_id"],
+            result=row["result"],
+            reason_code=row["reason_code"],
+            message=row["message"],
+            before_state=json.loads(row["before_state"])
+            if row["before_state"]
+            else None,
+            after_state=json.loads(row["after_state"])
+            if row["after_state"]
+            else None,
+            metadata=json.loads(row["metadata"]),
+        )
 
     def flush(self) -> None:
         timestamp = datetime.now(UTC).isoformat()
+        state_payloads = self._state_payloads()
+        new_fills = self.fills[self._committed_lengths["fills"] :]
+        new_audit_events = self.audit_events[
+            self._committed_lengths["audit_events"] :
+        ]
+        new_cash_ledger = self.cash_ledger[
+            self._committed_lengths["cash_ledger"] :
+        ]
+        new_position_ledger = self.position_ledger[
+            self._committed_lengths["position_ledger"] :
+        ]
+        new_market_snapshots = self.market_snapshots[
+            self._committed_lengths["market_snapshots"] :
+        ]
         with self.database.transaction() as connection:
             for account in self.accounts.values():
+                payload = state_payloads["accounts"][account.account_id]
+                if self._committed_state.get("accounts", {}).get(
+                    account.account_id
+                ) == payload:
+                    continue
                 connection.execute(
                     "INSERT INTO accounts(account_id, payload, created_at, updated_at) "
                     "VALUES (?, ?, ?, ?) "
                     "ON CONFLICT(account_id) DO UPDATE SET "
                     "payload=excluded.payload, updated_at=excluded.updated_at",
-                    (account.account_id, dump_model(account), timestamp, timestamp),
+                    (account.account_id, payload, timestamp, timestamp),
                 )
             for position in self.positions.values():
+                key = (position.account_id, position.market.value, position.symbol)
+                payload = state_payloads["positions"][key]
+                if self._committed_state.get("positions", {}).get(key) == payload:
+                    continue
                 connection.execute(
                     "INSERT INTO positions(account_id, market, symbol, payload, updated_at) "
                     "VALUES (?, ?, ?, ?, ?) "
@@ -120,11 +277,16 @@ class SqliteTradingRepository(InMemoryTradingRepository):
                         position.account_id,
                         position.market.value,
                         position.symbol,
-                        dump_model(position),
+                        payload,
                         timestamp,
                     ),
                 )
             for order in self.orders.values():
+                payload = state_payloads["orders"][order.order_id]
+                if self._committed_state.get("orders", {}).get(
+                    order.order_id
+                ) == payload:
+                    continue
                 connection.execute(
                     "INSERT INTO orders(" 
                     "order_id, client_request_id, account_id, market, symbol, status, "
@@ -143,12 +305,12 @@ class SqliteTradingRepository(InMemoryTradingRepository):
                         order.status.value,
                         order.recovery_status.value,
                         order.trace_id or order.order_id,
-                        dump_model(order),
+                        payload,
                         order.created_at.isoformat(),
                         order.updated_at.isoformat(),
                     ),
                 )
-            for fill in self.fills:
+            for fill in new_fills:
                 connection.execute(
                     "INSERT OR IGNORE INTO fills(" 
                     "fill_id, order_id, account_id, market, symbol, trace_id, payload, "
@@ -166,6 +328,10 @@ class SqliteTradingRepository(InMemoryTradingRepository):
                     ),
                 )
             for quote in self.quotes.values():
+                key = (quote.market, quote.symbol)
+                payload = state_payloads["quotes"][key]
+                if self._committed_state.get("quotes", {}).get(key) == payload:
+                    continue
                 connection.execute(
                     "INSERT INTO latest_quotes(" 
                     "market, symbol, source_id, payload, event_time" 
@@ -177,11 +343,11 @@ class SqliteTradingRepository(InMemoryTradingRepository):
                         quote.market,
                         quote.symbol,
                         quote.source_id,
-                        dump_model(quote),
+                        payload,
                         quote.received_timestamp.isoformat(),
                     ),
                 )
-            for event in self.audit_events:
+            for event in new_audit_events:
                 connection.execute(
                     "INSERT OR IGNORE INTO audit_events("
                     "audit_id, trace_id, sequence, event_type, occurred_at, actor_type, actor_id, "
@@ -208,7 +374,7 @@ class SqliteTradingRepository(InMemoryTradingRepository):
                         json.dumps(event.metadata),
                     ),
                 )
-            for entry in self.cash_ledger:
+            for entry in new_cash_ledger:
                 connection.execute(
                     "INSERT OR IGNORE INTO cash_ledger("
                     "entry_id, trace_id, account_id, order_id, entry_type, amount, "
@@ -226,7 +392,7 @@ class SqliteTradingRepository(InMemoryTradingRepository):
                         entry.occurred_at.isoformat(),
                     ),
                 )
-            for entry in self.position_ledger:
+            for entry in new_position_ledger:
                 connection.execute(
                     "INSERT OR IGNORE INTO position_ledger("
                     "entry_id, trace_id, account_id, market, symbol, order_id, "
@@ -246,15 +412,44 @@ class SqliteTradingRepository(InMemoryTradingRepository):
                         entry.occurred_at.isoformat(),
                     ),
                 )
+            for snapshot in new_market_snapshots:
+                connection.execute(
+                    "INSERT OR IGNORE INTO market_snapshots("
+                    "snapshot_id, trace_id, account_id, order_id, market, symbol, "
+                    "snapshot_type, payload, occurred_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        snapshot.snapshot_id,
+                        snapshot.trace_id,
+                        snapshot.account_id,
+                        snapshot.order_id,
+                        snapshot.market,
+                        snapshot.symbol,
+                        snapshot.snapshot_type,
+                        dump_model(snapshot),
+                        snapshot.occurred_at.isoformat(),
+                    ),
+                )
             for state in self.simulator_states.values():
+                payload = state_payloads["simulator_states"][state.source_id]
+                if self._committed_state.get("simulator_states", {}).get(
+                    state.source_id
+                ) == payload:
+                    continue
                 connection.execute(
                     "INSERT INTO simulator_states(source_id, payload, updated_at) "
                     "VALUES (?, ?, ?) "
                     "ON CONFLICT(source_id) DO UPDATE SET "
                     "payload=excluded.payload, updated_at=excluded.updated_at",
-                    (state.source_id, dump_model(state), timestamp),
+                    (state.source_id, payload, timestamp),
                 )
             for snapshot in self.daily_snapshots.values():
+                key = (snapshot.account_id, snapshot.market_date.isoformat())
+                payload = state_payloads["daily_snapshots"][key]
+                if self._committed_state.get("daily_snapshots", {}).get(
+                    key
+                ) == payload:
+                    continue
                 connection.execute(
                     "INSERT INTO daily_account_snapshots("
                     "account_id, market_date, payload, valued_at"
@@ -264,7 +459,77 @@ class SqliteTradingRepository(InMemoryTradingRepository):
                     (
                         snapshot.account_id,
                         snapshot.market_date.isoformat(),
-                        dump_model(snapshot),
+                        payload,
                         snapshot.valued_at.isoformat(),
                     ),
                 )
+            for version, markets in self.policy_snapshots.items():
+                for market, config in markets.items():
+                    key = (version, market.value)
+                    payload = state_payloads["policy_snapshots"][key]
+                    if self._committed_state.get("policy_snapshots", {}).get(
+                        key
+                    ) == payload:
+                        continue
+                    connection.execute(
+                        "INSERT OR IGNORE INTO policy_snapshots("
+                        "version, market, payload, created_at"
+                        ") VALUES (?, ?, ?, ?)",
+                        (
+                            version,
+                            market.value,
+                            payload,
+                            timestamp,
+                        ),
+                    )
+        self._committed_state = state_payloads
+        self._committed_lengths = self._append_lengths()
+
+    def _append_lengths(self) -> dict[str, int]:
+        return {
+            "fills": len(self.fills),
+            "audit_events": len(self.audit_events),
+            "cash_ledger": len(self.cash_ledger),
+            "position_ledger": len(self.position_ledger),
+            "market_snapshots": len(self.market_snapshots),
+        }
+
+    def _state_payloads(self) -> dict[str, dict[object, str]]:
+        return {
+            "accounts": {
+                account.account_id: dump_model(account)
+                for account in self.accounts.values()
+            },
+            "positions": {
+                (
+                    position.account_id,
+                    position.market.value,
+                    position.symbol,
+                ): dump_model(position)
+                for position in self.positions.values()
+            },
+            "orders": {
+                order.order_id: dump_model(order)
+                for order in self.orders.values()
+            },
+            "quotes": {
+                (quote.market, quote.symbol): dump_model(quote)
+                for quote in self.quotes.values()
+            },
+            "simulator_states": {
+                state.source_id: dump_model(state)
+                for state in self.simulator_states.values()
+            },
+            "daily_snapshots": {
+                (
+                    snapshot.account_id,
+                    snapshot.market_date.isoformat(),
+                ): dump_model(snapshot)
+                for snapshot in self.daily_snapshots.values()
+            },
+            "policy_snapshots": {
+                (version, market.value): dump_model(config)
+                for version, markets in self.policy_snapshots.items()
+                for market, config in markets.items()
+            },
+        }
