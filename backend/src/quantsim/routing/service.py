@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from time import perf_counter
@@ -36,9 +37,27 @@ class _Route:
 
 
 class RoutingService:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        restored_routes: list[RoutingSnapshot] | None = None,
+        state_handler: Callable[[RoutingSnapshot], None] | None = None,
+    ) -> None:
         self._routes: dict[tuple[str, str], _Route] = {}
         self.switches: list[SwitchRecord] = []
+        self._state_handler = state_handler
+        for snapshot in restored_routes or []:
+            key = (snapshot.market.upper(), snapshot.symbol.upper())
+            self._routes[key] = _Route(
+                market=key[0],
+                symbol=key[1],
+                state=snapshot.state,
+                primary=snapshot.primary_source_id,
+                candidates=snapshot.candidates,
+                auto_switch_enabled=snapshot.auto_switch_enabled,
+                cooldown_until=snapshot.cooldown_until,
+                last_reason=snapshot.last_reason,
+            )
 
     async def assign(self, market: str, symbol: str, source_id: str) -> RoutingSnapshot:
         route = self._route(market, symbol)
@@ -46,7 +65,9 @@ class RoutingService:
             route.primary = source_id
             route.state = RoutingState.ACTIVE
             route.last_reason = "manual_assignment"
-            return route.snapshot()
+            snapshot = route.snapshot()
+            self._persist(snapshot)
+            return snapshot
 
     async def manual_switch(
         self,
@@ -76,7 +97,9 @@ class RoutingService:
         route = self._route(market, symbol)
         async with route.lock:
             route.auto_switch_enabled = enabled
-            return route.snapshot()
+            snapshot = route.snapshot()
+            self._persist(snapshot)
+            return snapshot
 
     async def evaluate(
         self,
@@ -220,13 +243,19 @@ class RoutingService:
                 switched_at=now,
             )
         )
-        return route.snapshot()
+        snapshot = route.snapshot()
+        self._persist(snapshot)
+        return snapshot
 
     def _route(self, market: str, symbol: str) -> _Route:
         key = (market.upper(), symbol.upper())
         if key not in self._routes:
             self._routes[key] = _Route(market=key[0], symbol=key[1])
         return self._routes[key]
+
+    def _persist(self, snapshot: RoutingSnapshot) -> None:
+        if self._state_handler is not None:
+            self._state_handler(snapshot)
 
 
 def item_source(item: QualityScore) -> str:

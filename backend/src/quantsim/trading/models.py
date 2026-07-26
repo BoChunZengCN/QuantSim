@@ -51,6 +51,7 @@ class Order(BaseModel):
     order_type: OrderType
     quantity: Decimal = Field(gt=0)
     limit_price: Decimal | None = Field(default=None, gt=0)
+    previous_close: Decimal | None = Field(default=None, gt=0)
     filled_quantity: Decimal = Field(default=Decimal("0"), ge=0)
     average_fill_price: Decimal | None = Field(default=None, gt=0)
     status: OrderStatus = OrderStatus.PENDING

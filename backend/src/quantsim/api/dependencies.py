@@ -53,13 +53,7 @@ def build_services(
     validator = EventValidator()
     pipeline = Pipeline(bus, hot, history, validator)
     configs = ConfigRegistry()
-    routing = RoutingService()
     selected_bus = InMemoryEventBus()
-    comparison = ComparisonCoordinator(
-        configs=configs,
-        routing=routing,
-        selected_bus=selected_bus,
-    )
     database = (
         Database(active_settings.database_path, active_settings.backup_dir)
         if persistent
@@ -69,6 +63,15 @@ def build_services(
         SqliteTradingRepository(database)
         if database is not None
         else InMemoryTradingRepository()
+    )
+    routing = RoutingService(
+        restored_routes=trading_repository.list_routing_snapshots(),
+        state_handler=trading_repository.save_routing_snapshot,
+    )
+    comparison = ComparisonCoordinator(
+        configs=configs,
+        routing=routing,
+        selected_bus=selected_bus,
     )
     trading_events = InMemoryTradingEventBus()
     trading = TradingService(trading_repository, trading_events)

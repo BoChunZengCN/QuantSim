@@ -12,8 +12,9 @@ from quantsim.persistence.models import (
 )
 from quantsim.market_data.simulator import SimulatorState
 from quantsim.portfolio.models import DailyAccountSnapshot
+from quantsim.routing.models import RoutingSnapshot
 from quantsim.trading.models import Account, Fill, LedgerEntry, Market, Order, Position
-from quantsim.trading.policy_config import MarketPolicyConfig
+from quantsim.trading.policy_config import MarketPolicyConfig, TradingConfigAudit
 
 
 class InMemoryTradingRepository:
@@ -35,6 +36,8 @@ class InMemoryTradingRepository:
         self.simulator_states: dict[str, SimulatorState] = {}
         self.daily_snapshots: dict[tuple[str, str], DailyAccountSnapshot] = {}
         self.policy_snapshots: dict[int, dict[Market, MarketPolicyConfig]] = {}
+        self.policy_audits: list[TradingConfigAudit] = []
+        self.routing_snapshots: dict[tuple[str, str], RoutingSnapshot] = {}
 
     def flush(self) -> None:
         """Persist current state when the repository has a durable backend."""
@@ -64,6 +67,8 @@ class InMemoryTradingRepository:
             "simulator_states": dict(self.simulator_states),
             "daily_snapshots": dict(self.daily_snapshots),
             "policy_snapshots": deepcopy(self.policy_snapshots),
+            "policy_audits": list(self.policy_audits),
+            "routing_snapshots": dict(self.routing_snapshots),
         }
         try:
             yield
@@ -134,6 +139,13 @@ class InMemoryTradingRepository:
 
     def list_simulator_states(self) -> list[SimulatorState]:
         return list(self.simulator_states.values())
+
+    def save_routing_snapshot(self, snapshot: RoutingSnapshot) -> None:
+        self.routing_snapshots[(snapshot.market, snapshot.symbol)] = snapshot
+        self.flush()
+
+    def list_routing_snapshots(self) -> list[RoutingSnapshot]:
+        return list(self.routing_snapshots.values())
 
     def save_daily_snapshot(self, snapshot: DailyAccountSnapshot) -> None:
         self.daily_snapshots[(snapshot.account_id, snapshot.market_date.isoformat())] = (

@@ -18,6 +18,7 @@ from quantsim.persistence.models import (
     PositionLedgerEntry,
 )
 from quantsim.portfolio.models import DailyAccountSnapshot
+from quantsim.routing.models import RoutingSnapshot
 from quantsim.trading.models import (
     Account,
     Fill,
@@ -27,7 +28,7 @@ from quantsim.trading.models import (
     OrderStatus,
     Position,
 )
-from quantsim.trading.policy_config import MarketPolicyConfig
+from quantsim.trading.policy_config import MarketPolicyConfig, TradingConfigAudit
 from quantsim.trading.repository import InMemoryTradingRepository
 
 
@@ -41,6 +42,7 @@ class SqliteTradingRepository(InMemoryTradingRepository):
             "cash_ledger": 0,
             "position_ledger": 0,
             "market_snapshots": 0,
+            "policy_audits": 0,
         }
         self._committed_state: dict[str, dict[object, str]] = {}
         existed = self.database.path.exists()
@@ -62,62 +64,162 @@ class SqliteTradingRepository(InMemoryTradingRepository):
 
     def _load(self) -> None:
         with self.database.connect() as connection:
-            for row in connection.execute("SELECT payload FROM accounts"):
-                account = Account.model_validate_json(row["payload"])
-                self.accounts[account.account_id] = account
-            for row in connection.execute("SELECT payload FROM positions"):
-                position = Position.model_validate_json(row["payload"])
-                key = (position.account_id, position.market.value, position.symbol)
-                self.positions[key] = position
-            recovery_updates: list[Order] = []
-            for row in connection.execute("SELECT payload FROM orders"):
-                order = Order.model_validate_json(row["payload"])
-                if order.status in {OrderStatus.OPEN, OrderStatus.PARTIALLY_FILLED}:
-                    order = order.model_copy(
-                        update={"recovery_status": OrderRecoveryStatus.RECOVERY_PENDING}
+            degraded = not self.is_writable
+            schema: dict[str, set[str]] = {}
+            if degraded:
+                tables = connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+                for table in tables:
+                    name = table["name"]
+                    escaped_name = name.replace('"', '""')
+                    schema[name] = {
+                        column["name"]
+                        for column in connection.execute(
+                            f'PRAGMA table_info("{escaped_name}")'
+                        )
+                    }
+
+            def can_read(table: str, *columns: str) -> bool:
+                return not degraded or set(columns) <= schema.get(table, set())
+
+            if can_read("accounts", "payload"):
+                for row in connection.execute("SELECT payload FROM accounts"):
+                    account = Account.model_validate_json(row["payload"])
+                    self.accounts[account.account_id] = account
+            if can_read("positions", "payload"):
+                for row in connection.execute("SELECT payload FROM positions"):
+                    position = Position.model_validate_json(row["payload"])
+                    key = (
+                        position.account_id,
+                        position.market.value,
+                        position.symbol,
                     )
-                    recovery_updates.append(order)
-                self.orders[order.order_id] = order
-                self.request_ids[order.client_request_id] = order.order_id
-            for row in connection.execute("SELECT payload FROM fills ORDER BY created_at"):
-                self.fills.append(Fill.model_validate_json(row["payload"]))
-            for row in connection.execute("SELECT payload FROM latest_quotes"):
-                quote = QuoteEvent.model_validate_json(row["payload"])
-                self.quotes[(quote.market, quote.symbol)] = quote
-            for row in connection.execute(
-                "SELECT * FROM audit_events ORDER BY occurred_at, audit_id"
+                    self.positions[key] = position
+            recovery_updates: list[Order] = []
+            if can_read("orders", "payload"):
+                for row in connection.execute("SELECT payload FROM orders"):
+                    order = Order.model_validate_json(row["payload"])
+                    if order.status in {
+                        OrderStatus.OPEN,
+                        OrderStatus.PARTIALLY_FILLED,
+                    }:
+                        order = order.model_copy(
+                            update={
+                                "recovery_status": (
+                                    OrderRecoveryStatus.RECOVERY_PENDING
+                                )
+                            }
+                        )
+                        recovery_updates.append(order)
+                    self.orders[order.order_id] = order
+                    self.request_ids[order.client_request_id] = order.order_id
+            if can_read("fills", "payload", "created_at"):
+                for row in connection.execute(
+                    "SELECT payload FROM fills ORDER BY created_at"
+                ):
+                    self.fills.append(Fill.model_validate_json(row["payload"]))
+            if can_read("latest_quotes", "payload"):
+                for row in connection.execute("SELECT payload FROM latest_quotes"):
+                    quote = QuoteEvent.model_validate_json(row["payload"])
+                    self.quotes[(quote.market, quote.symbol)] = quote
+            audit_columns = {
+                "audit_id",
+                "trace_id",
+                "sequence",
+                "event_type",
+                "occurred_at",
+                "actor_type",
+                "actor_id",
+                "account_id",
+                "market",
+                "symbol",
+                "order_id",
+                "result",
+                "reason_code",
+                "message",
+                "before_state",
+                "after_state",
+                "metadata",
+            }
+            if can_read("audit_events", *audit_columns):
+                for row in connection.execute(
+                    "SELECT * FROM audit_events ORDER BY occurred_at, audit_id"
+                ):
+                    self.audit_events.append(self._audit_event(row))
+            if can_read("cash_ledger", "payload", "occurred_at", "entry_id"):
+                for row in connection.execute(
+                    "SELECT payload FROM cash_ledger "
+                    "ORDER BY occurred_at, entry_id"
+                ):
+                    self.cash_ledger.append(
+                        CashLedgerEntry.model_validate_json(row["payload"])
+                    )
+            if can_read(
+                "position_ledger",
+                "payload",
+                "occurred_at",
+                "entry_id",
             ):
-                self.audit_events.append(self._audit_event(row))
-            for row in connection.execute(
-                "SELECT payload FROM cash_ledger ORDER BY occurred_at, entry_id"
+                for row in connection.execute(
+                    "SELECT payload FROM position_ledger "
+                    "ORDER BY occurred_at, entry_id"
+                ):
+                    self.position_ledger.append(
+                        PositionLedgerEntry.model_validate_json(row["payload"])
+                    )
+            if can_read(
+                "market_snapshots",
+                "payload",
+                "occurred_at",
+                "snapshot_id",
             ):
-                self.cash_ledger.append(CashLedgerEntry.model_validate_json(row["payload"]))
-            for row in connection.execute(
-                "SELECT payload FROM position_ledger ORDER BY occurred_at, entry_id"
-            ):
-                self.position_ledger.append(
-                    PositionLedgerEntry.model_validate_json(row["payload"])
-                )
-            for row in connection.execute(
-                "SELECT payload FROM market_snapshots ORDER BY occurred_at, snapshot_id"
-            ):
-                self.market_snapshots.append(
-                    MarketSnapshot.model_validate_json(row["payload"])
-                )
-            for row in connection.execute("SELECT payload FROM simulator_states"):
-                state = SimulatorState.model_validate_json(row["payload"])
-                self.simulator_states[state.source_id] = state
-            for row in connection.execute("SELECT payload FROM daily_account_snapshots"):
-                snapshot = DailyAccountSnapshot.model_validate_json(row["payload"])
-                key = (snapshot.account_id, snapshot.market_date.isoformat())
-                self.daily_snapshots[key] = snapshot
-            for row in connection.execute(
-                "SELECT version, market, payload FROM policy_snapshots "
-                "ORDER BY version, market"
-            ):
-                self.policy_snapshots.setdefault(row["version"], {})[
-                    Market(row["market"])
-                ] = MarketPolicyConfig.model_validate_json(row["payload"])
+                for row in connection.execute(
+                    "SELECT payload FROM market_snapshots "
+                    "ORDER BY occurred_at, snapshot_id"
+                ):
+                    self.market_snapshots.append(
+                        MarketSnapshot.model_validate_json(row["payload"])
+                    )
+            if can_read("simulator_states", "payload"):
+                for row in connection.execute(
+                    "SELECT payload FROM simulator_states"
+                ):
+                    state = SimulatorState.model_validate_json(row["payload"])
+                    self.simulator_states[state.source_id] = state
+            if can_read("routing_states", "payload"):
+                for row in connection.execute("SELECT payload FROM routing_states"):
+                    snapshot = RoutingSnapshot.model_validate_json(row["payload"])
+                    self.routing_snapshots[
+                        (snapshot.market, snapshot.symbol)
+                    ] = snapshot
+            if can_read("daily_account_snapshots", "payload"):
+                for row in connection.execute(
+                    "SELECT payload FROM daily_account_snapshots"
+                ):
+                    snapshot = DailyAccountSnapshot.model_validate_json(
+                        row["payload"]
+                    )
+                    key = (
+                        snapshot.account_id,
+                        snapshot.market_date.isoformat(),
+                    )
+                    self.daily_snapshots[key] = snapshot
+            if can_read("policy_snapshots", "version", "market", "payload"):
+                for row in connection.execute(
+                    "SELECT version, market, payload FROM policy_snapshots "
+                    "ORDER BY version, market"
+                ):
+                    self.policy_snapshots.setdefault(row["version"], {})[
+                        Market(row["market"])
+                    ] = MarketPolicyConfig.model_validate_json(row["payload"])
+            if can_read("policy_config_audits", "version", "payload"):
+                for row in connection.execute(
+                    "SELECT payload FROM policy_config_audits ORDER BY version"
+                ):
+                    self.policy_audits.append(
+                        TradingConfigAudit.model_validate_json(row["payload"])
+                    )
         self._committed_state = self._state_payloads()
         for order in recovery_updates:
             self._committed_state["orders"].pop(order.order_id, None)
@@ -248,6 +350,9 @@ class SqliteTradingRepository(InMemoryTradingRepository):
         ]
         new_market_snapshots = self.market_snapshots[
             self._committed_lengths["market_snapshots"] :
+        ]
+        new_policy_audits = self.policy_audits[
+            self._committed_lengths["policy_audits"] :
         ]
         with self.database.transaction() as connection:
             for account in self.accounts.values():
@@ -443,6 +548,25 @@ class SqliteTradingRepository(InMemoryTradingRepository):
                     "payload=excluded.payload, updated_at=excluded.updated_at",
                     (state.source_id, payload, timestamp),
                 )
+            for snapshot in self.routing_snapshots.values():
+                key = (snapshot.market, snapshot.symbol)
+                payload = state_payloads["routing_snapshots"][key]
+                if self._committed_state.get("routing_snapshots", {}).get(
+                    key
+                ) == payload:
+                    continue
+                connection.execute(
+                    "INSERT INTO routing_states(market, symbol, payload, updated_at) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(market, symbol) DO UPDATE SET "
+                    "payload=excluded.payload, updated_at=excluded.updated_at",
+                    (
+                        snapshot.market,
+                        snapshot.symbol,
+                        payload,
+                        timestamp,
+                    ),
+                )
             for snapshot in self.daily_snapshots.values():
                 key = (snapshot.account_id, snapshot.market_date.isoformat())
                 payload = state_payloads["daily_snapshots"][key]
@@ -482,6 +606,19 @@ class SqliteTradingRepository(InMemoryTradingRepository):
                             timestamp,
                         ),
                     )
+            for audit in new_policy_audits:
+                connection.execute(
+                    "INSERT OR IGNORE INTO policy_config_audits("
+                    "version, market, actor_id, changed_at, payload"
+                    ") VALUES (?, ?, ?, ?, ?)",
+                    (
+                        audit.version,
+                        audit.market.value,
+                        audit.actor_id,
+                        audit.changed_at.isoformat(),
+                        dump_model(audit),
+                    ),
+                )
         self._committed_state = state_payloads
         self._committed_lengths = self._append_lengths()
 
@@ -492,6 +629,7 @@ class SqliteTradingRepository(InMemoryTradingRepository):
             "cash_ledger": len(self.cash_ledger),
             "position_ledger": len(self.position_ledger),
             "market_snapshots": len(self.market_snapshots),
+            "policy_audits": len(self.policy_audits),
         }
 
     def _state_payloads(self) -> dict[str, dict[object, str]]:
@@ -519,6 +657,10 @@ class SqliteTradingRepository(InMemoryTradingRepository):
             "simulator_states": {
                 state.source_id: dump_model(state)
                 for state in self.simulator_states.values()
+            },
+            "routing_snapshots": {
+                (snapshot.market, snapshot.symbol): dump_model(snapshot)
+                for snapshot in self.routing_snapshots.values()
             },
             "daily_snapshots": {
                 (

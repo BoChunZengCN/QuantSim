@@ -160,6 +160,25 @@ async def test_policy_version_survives_restart_for_recovered_order(tmp_path):
     assert fills[0].price == Decimal("90.90")
 
 
+def test_policy_config_audit_survives_repository_restart(tmp_path):
+    first = persistent_service(tmp_path)
+    created = first.update_policy(
+        Market.US,
+        {"slippage_bps": "25", "max_order_notional": "45000"},
+    )
+
+    restarted = persistent_service(tmp_path)
+
+    assert len(restarted.policies.audits) == 1
+    restored = restarted.policies.audits[0]
+    assert restored.version == created.version == 2
+    assert restored.market is created.market is Market.US
+    assert restored.before == created.before
+    assert restored.after == created.after
+    assert restored.actor_id == "local-user"
+    assert restored.changed_at == created.changed_at
+
+
 @pytest.mark.asyncio
 async def test_mutation_flush_inserts_only_new_append_history(tmp_path):
     database = RecordingDatabase(

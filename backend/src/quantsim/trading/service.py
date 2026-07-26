@@ -112,7 +112,10 @@ class TradingService:
         self.events = events or InMemoryTradingEventBus()
         self.policies = policies or TradingPolicyRegistry()
         if self.repository.policy_snapshots:
-            self.policies.hydrate(self.repository.policy_snapshots)
+            self.policies.hydrate(
+                self.repository.policy_snapshots,
+                audits=self.repository.policy_audits,
+            )
         else:
             self.repository.policy_snapshots = self.policies.snapshots()
         self.costs = CostCalculator()
@@ -323,7 +326,7 @@ class TradingService:
                     account_id=command.account_id,
                     market=command.market,
                     symbol=command.symbol,
-                    payload=command.model_dump(mode="json"),
+                    payload=self._order_snapshot_payload(command, preview),
                 )
                 self._audit(
                     trace_id=active_trace,
@@ -372,6 +375,7 @@ class TradingService:
                 order_type=command.order_type,
                 quantity=command.quantity,
                 limit_price=command.limit_price,
+                previous_close=command.previous_close,
                 created_at=timestamp,
                 updated_at=timestamp,
                 config_version=preview.config_version,
@@ -420,7 +424,7 @@ class TradingService:
                 order_id=order.order_id,
                 market=order.market,
                 symbol=order.symbol,
-                payload=command.model_dump(mode="json"),
+                payload=self._order_snapshot_payload(command, preview),
             )
             self._audit(
                 trace_id=active_trace,
@@ -610,10 +614,19 @@ class TradingService:
                     match.quantity, execution_price, quote.received_timestamp
                 )
                 execution_cost = execution_price * match.quantity + fees.total_fee
-                reservation_used = (
-                    order.reserved_cash
-                    if updated_order.status is OrderStatus.FILLED
-                    else min(order.reserved_cash, execution_cost)
+                proportional_reservation = (
+                    order.reserved_cash * match.quantity / order.remaining_quantity
+                )
+                reservation_used = min(
+                    order.reserved_cash,
+                    max(proportional_reservation, execution_cost),
+                )
+                if updated_order.status is OrderStatus.FILLED:
+                    reservation_used = order.reserved_cash
+                reservation_surplus = (
+                    max(reservation_used - execution_cost, Decimal("0"))
+                    if order.side is OrderSide.BUY
+                    else Decimal("0")
                 )
                 updated_order = updated_order.model_copy(
                     update={"reserved_cash": order.reserved_cash - reservation_used}
@@ -687,11 +700,29 @@ class TradingService:
                         amount=(-execution_cost)
                         if order.side is OrderSide.BUY
                         else execution_price * match.quantity - fees.total_fee,
-                        balance_after=updated_account.cash_balance,
+                        balance_after=(
+                            updated_account.available_cash - reservation_surplus
+                            if order.side is OrderSide.BUY
+                            else updated_account.available_cash
+                        ),
                         occurred_at=quote.received_timestamp,
                         metadata={"fees": str(fees.total_fee)},
                     )
                 )
+                if reservation_surplus:
+                    self.repository.cash_ledger.append(
+                        CashLedgerEntry(
+                            entry_id=str(uuid4()),
+                            trace_id=trace,
+                            account_id=order.account_id,
+                            order_id=order.order_id,
+                            entry_type="UNFREEZE",
+                            amount=reservation_surplus,
+                            balance_after=updated_account.available_cash,
+                            occurred_at=quote.received_timestamp,
+                            metadata={"reason": "PRICE_IMPROVEMENT"},
+                        )
+                    )
                 self.repository.position_ledger.append(
                     PositionLedgerEntry(
                         entry_id=str(uuid4()),
@@ -879,6 +910,7 @@ class TradingService:
             with self.repository.atomic():
                 audit = self.policies.update_market(market, changes)
                 self.repository.policy_snapshots = self.policies.snapshots()
+                self.repository.policy_audits.append(audit)
         except Exception:
             self.policies.hydrate(
                 previous_snapshots,
@@ -940,6 +972,7 @@ class TradingService:
             and order.order_type is command.order_type
             and order.quantity == command.quantity
             and order.limit_price == command.limit_price
+            and order.previous_close == command.previous_close
         )
 
     def _market_snapshot(
@@ -967,3 +1000,28 @@ class TradingService:
                 occurred_at=occurred_at,
             )
         )
+
+    def _order_snapshot_payload(
+        self,
+        command: SubmitOrder,
+        preview: OrderPreview,
+    ) -> dict[str, object]:
+        quote = self.repository.quotes.get(
+            (command.market.value, command.symbol),
+        )
+        return {
+            "request": command.model_dump(mode="json"),
+            "policy_context": {
+                "config_version": preview.config_version,
+                "config": self.policies.snapshot(
+                    preview.config_version,
+                    command.market,
+                ).model_dump(mode="json"),
+                "checks": [
+                    item.model_dump(mode="json")
+                    for item in preview.checks
+                ],
+            },
+            "quote_available": quote is not None,
+            "quote": quote.model_dump(mode="json") if quote is not None else None,
+        }

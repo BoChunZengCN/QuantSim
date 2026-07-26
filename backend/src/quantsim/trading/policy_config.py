@@ -44,6 +44,7 @@ class TradingConfigAudit(BaseModel):
     market: Market
     before: dict[str, object]
     after: dict[str, object]
+    actor_id: str = "local-user"
     changed_at: datetime
 
 

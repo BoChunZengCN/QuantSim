@@ -68,9 +68,14 @@ class SourceService:
         for state in restored_states or []:
             source = MockDataSource(state.config)
             source.restore_state(state)
+            restored_state = (
+                SourceState.STOPPED
+                if state.source_status == SourceState.STOPPED.value
+                else SourceState.PAUSED
+            )
             self._sources[state.source_id] = _SourceRecord(
                 config=state.config,
-                state=SourceState.PAUSED,
+                state=restored_state,
                 symbols=set(state.config.symbols),
                 injections=set(),
                 source=source,

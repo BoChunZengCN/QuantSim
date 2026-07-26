@@ -2,6 +2,7 @@ import asyncio
 from decimal import Decimal
 
 from quantsim.market_data.models import QuoteEvent, TradeEvent
+from quantsim.market_data.service import SourceState
 from quantsim.market_data.simulator import MockDataSource, SourceConfig
 from quantsim.persistence.database import Database
 from quantsim.persistence.repository import SqliteTradingRepository
@@ -68,7 +69,7 @@ async def test_simulator_state_survives_repository_restart(tmp_path):
     assert restarted.list_simulator_states() == [state]
 
 
-async def test_application_restores_saved_source_as_paused(tmp_path):
+async def test_application_restores_running_paused_and_stopped_stopped(tmp_path):
     settings = Settings(
         database_path=tmp_path / "application.db",
         backup_dir=tmp_path / "backups",
@@ -76,25 +77,43 @@ async def test_application_restores_saved_source_as_paused(tmp_path):
     repository = SqliteTradingRepository(
         Database(settings.database_path, settings.backup_dir)
     )
-    source = MockDataSource(
+    running_source = MockDataSource(
         SourceConfig(
-            id="restored-source",
-            name="Restored Source",
+            id="restored-running-source",
+            name="Restored Running Source",
             market="US",
             symbols=["AAPL"],
             events_per_second=1000,
         )
     )
-    await take(source, 1)
-    repository.save_simulator_state(source.export_state(source_status="running"))
+    stopped_source = MockDataSource(
+        SourceConfig(
+            id="restored-stopped-source",
+            name="Restored Stopped Source",
+            market="US",
+            symbols=["MSFT"],
+            events_per_second=1000,
+        )
+    )
+    await take(running_source, 1)
+    await take(stopped_source, 1)
+    repository.save_simulator_state(
+        running_source.export_state(source_status="running")
+    )
+    repository.save_simulator_state(
+        stopped_source.export_state(source_status="stopped")
+    )
 
     services = build_services(settings, persistent=True)
-    snapshots = await services.sources.list()
+    snapshots = {
+        snapshot.id: snapshot
+        for snapshot in await services.sources.list()
+    }
 
-    assert len(snapshots) == 1
-    assert snapshots[0].id == "restored-source"
-    assert snapshots[0].state.value == "paused"
-    assert snapshots[0].symbols == ("AAPL",)
+    assert snapshots["restored-running-source"].state is SourceState.PAUSED
+    assert snapshots["restored-running-source"].symbols == ("AAPL",)
+    assert snapshots["restored-stopped-source"].state is SourceState.STOPPED
+    assert snapshots["restored-stopped-source"].symbols == ("MSFT",)
 
 
 async def test_restarted_application_routes_next_resumed_quote_to_trading(tmp_path):
@@ -117,6 +136,7 @@ async def test_restarted_application_routes_next_resumed_quote_to_trading(tmp_pa
     first.trading.repository.save_simulator_state(
         source.export_state(source_status="running")
     )
+    await first.routing.assign("US", "AAPL", "restored-source")
     order = await first.trading.submit_order(
         SubmitOrder(
             client_request_id="restored-source-order",
@@ -131,7 +151,10 @@ async def test_restarted_application_routes_next_resumed_quote_to_trading(tmp_pa
     )
 
     restarted = build_services(settings, persistent=True)
-    await restarted.routing.assign("US", "AAPL", "restored-source")
+    assert (
+        restarted.routing.get("US", "AAPL").primary_source_id
+        == "restored-source"
+    )
     await restarted.trading.resume_recovered_orders(
         [order.order_id],
         trace_id="resume-source-order",

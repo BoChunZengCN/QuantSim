@@ -9,6 +9,7 @@ from quantsim.main import create_app
 from quantsim.persistence.database import Database
 from quantsim.persistence.migrations import LATEST_SCHEMA_VERSION
 from quantsim.shared.config import Settings
+from quantsim.trading.models import Account, Currency, Market
 
 
 def test_persistence_status_and_online_backup(tmp_path):
@@ -126,6 +127,80 @@ def test_existing_database_migration_failure_enters_safe_read_mode(
     assert mutation.json()["error"]["code"] == "PERSISTENCE_MIGRATION_FAILED"
     assert status.json()["writable"] is False
     assert status.json()["error_code"] == "PERSISTENCE_MIGRATION_FAILED"
+
+
+def test_incomplete_existing_schema_enters_minimal_degraded_safe_read_mode(
+    tmp_path, monkeypatch
+):
+    settings = Settings(
+        database_path=tmp_path / "incomplete-migration-failure.db",
+        backup_dir=tmp_path / "backups",
+    )
+    legacy_account = Account(
+        account_id="legacy-usd",
+        name="Legacy USD",
+        market=Market.US,
+        currency=Currency.USD,
+        cash_balance=Decimal("54321.09"),
+        initial_cash=Decimal("54321.09"),
+    )
+    with sqlite3.connect(settings.database_path) as connection:
+        connection.execute(
+            "CREATE TABLE accounts ("
+            "account_id TEXT PRIMARY KEY, payload TEXT NOT NULL"
+            ")"
+        )
+        connection.execute(
+            "INSERT INTO accounts(account_id, payload) VALUES (?, ?)",
+            (legacy_account.account_id, legacy_account.model_dump_json()),
+        )
+        connection.execute(
+            "CREATE TABLE positions (account_id TEXT PRIMARY KEY)"
+        )
+        connection.execute("PRAGMA user_version = 1")
+        connection.commit()
+    original_size = settings.database_path.stat().st_size
+
+    def fail_migration(self):
+        raise sqlite3.DatabaseError("forced migration failure")
+
+    monkeypatch.setattr(Database, "migrate", fail_migration)
+
+    degraded = build_services(settings, persistent=True)
+    client = TestClient(
+        create_app(settings, services=degraded),
+        raise_server_exceptions=False,
+    )
+
+    restored = client.get("/api/trading/accounts/legacy-usd")
+    accounts = client.get("/api/trading/accounts")
+    mutation = client.post(
+        "/api/trading/accounts",
+        json={
+            "account_id": "must-not-bootstrap",
+            "name": "blocked",
+            "market": "US",
+            "currency": "USD",
+            "initial_cash": "100",
+        },
+    )
+    status = client.get("/api/system/persistence")
+
+    assert restored.status_code == 200
+    assert restored.json()["cash_balance"] == "54321.09"
+    assert [item["account_id"] for item in accounts.json()] == ["legacy-usd"]
+    assert mutation.status_code == 503
+    assert mutation.json()["error"]["code"] == "PERSISTENCE_MIGRATION_FAILED"
+    assert status.status_code == 200
+    assert status.json()["schema_version"] == 1
+    assert status.json()["writable"] is False
+    assert status.json()["error_code"] == "PERSISTENCE_MIGRATION_FAILED"
+    assert settings.database_path.stat().st_size == original_size
+    with sqlite3.connect(settings.database_path) as connection:
+        stored_ids = connection.execute(
+            "SELECT account_id FROM accounts"
+        ).fetchall()
+    assert stored_ids == [("legacy-usd",)]
 
 
 def test_backup_copy_failure_is_audited_and_returns_stable_error(

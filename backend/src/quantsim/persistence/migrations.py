@@ -180,6 +180,30 @@ MIGRATIONS = (
             ON cash_ledger(account_id, occurred_at, entry_id);
         """,
     ),
+    Migration(
+        version=3,
+        sql="""
+        CREATE TABLE IF NOT EXISTS routing_states (
+            market TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (market, symbol)
+        );
+        """,
+    ),
+    Migration(
+        version=4,
+        sql="""
+        CREATE TABLE IF NOT EXISTS policy_config_audits (
+            version INTEGER PRIMARY KEY,
+            market TEXT NOT NULL,
+            actor_id TEXT NOT NULL,
+            changed_at TEXT NOT NULL,
+            payload TEXT NOT NULL
+        );
+        """,
+    ),
 )
 
 LATEST_SCHEMA_VERSION = MIGRATIONS[-1].version
