@@ -1,4 +1,62 @@
-import { expect, test } from "@playwright/test"
+import { expect, test, type APIRequestContext, type APIResponse } from "@playwright/test"
+
+async function expectSuccess(response: APIResponse) {
+  expect(response.ok()).toBeTruthy()
+}
+
+async function seedAndFillUsdOrder(request: APIRequestContext): Promise<string> {
+  const sourceId = `persistent-audit-${Date.now()}`
+  const traceId = `persistent-audit-trace-${sourceId}`
+  await expectSuccess(await request.post("/api/sources", {
+    data: { id: sourceId, name: "Persistent Audit Simulator", market: "US", seed: 29 },
+  }))
+  await expectSuccess(await request.post(`/api/sources/${sourceId}/subscriptions`, {
+    data: { symbol: "AAPL" },
+  }))
+  await expectSuccess(await request.put("/api/routing/US/AAPL/primary", {
+    data: { source_id: sourceId },
+  }))
+  await expectSuccess(await request.post(`/api/sources/${sourceId}/actions/start`))
+
+  await expect.poll(async () => {
+    const response = await request.get("/api/trading/quotes/US/AAPL")
+    return response.ok()
+  }, { timeout: 10_000 }).toBeTruthy()
+
+  const created = await request.post("/api/trading/orders", {
+    headers: { "x-request-id": traceId },
+    data: {
+      client_request_id: `persistent-audit-order-${sourceId}`,
+      account_id: "paper-usd",
+      market: "US",
+      symbol: "AAPL",
+      side: "BUY",
+      order_type: "MARKET",
+      quantity: "1",
+    },
+  })
+  await expectSuccess(created)
+  const orderId = (await created.json()).order_id
+
+  await expect.poll(async () => {
+    const response = await request.get("/api/trading/fills?account_id=paper-usd")
+    const fills = await response.json()
+    return fills.some((fill: { order_id: string }) => fill.order_id === orderId)
+  }, { timeout: 10_000 }).toBeTruthy()
+
+  return traceId
+}
+
+test("persistent account exposes valuation and audit trace", async ({ page }) => {
+  const traceId = await seedAndFillUsdOrder(page.request)
+  await page.goto("/portfolio")
+  await expect(page.getByText("AAPL")).toBeVisible()
+  await page.goto("/audit")
+  await page.getByLabel("标的").fill("AAPL")
+  await page.getByRole("button", { name: "查询" }).click()
+  await page.getByTestId(`audit-trace-${traceId}`).first().click()
+  await expect(page.getByText("ORDER_FILLED")).toBeVisible()
+})
 
 test("operator creates a source and observes simulated market data", async ({ page }) => {
   await page.goto("/")

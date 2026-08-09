@@ -2,10 +2,21 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+import pytest
+
 from quantsim.quality.config import QualityConfig
 from quantsim.quality.scoring import QualityScore, QualityState
 from quantsim.routing.models import RoutingState
 from quantsim.routing.service import RoutingService
+from quantsim.trading.repository import InMemoryTradingRepository
+
+
+class FailingRoutingRepository(InMemoryTradingRepository):
+    fail_flush = False
+
+    def flush(self) -> None:
+        if self.fail_flush:
+            raise RuntimeError("forced routing persistence failure")
 
 
 def score(
@@ -51,6 +62,120 @@ async def test_offline_primary_switches_to_best_healthy_backup() -> None:
     assert result.primary_source_id == "c"
     assert result.state is RoutingState.ACTIVE
     assert routing.switches[-1].reason == "primary_offline"
+
+
+async def test_primary_assignment_rolls_back_when_persistence_fails() -> None:
+    repository = FailingRoutingRepository()
+    routing = RoutingService(
+        state_handler=repository.save_routing_snapshot,
+    )
+    repository_before = dict(repository.routing_snapshots)
+    repository.fail_flush = True
+
+    with pytest.raises(
+        RuntimeError,
+        match="forced routing persistence failure",
+    ):
+        await routing.assign("US", "AAPL", "source-a")
+
+    assert routing.list() == []
+    assert repository.routing_snapshots == repository_before
+
+
+async def test_first_auto_switch_configuration_rolls_back_new_route_on_failure() -> None:
+    repository = FailingRoutingRepository()
+    routing = RoutingService(
+        state_handler=repository.save_routing_snapshot,
+    )
+    repository.fail_flush = True
+
+    with pytest.raises(
+        RuntimeError,
+        match="forced routing persistence failure",
+    ):
+        await routing.set_auto_switch("US", "AAPL", False)
+
+    assert routing.list() == []
+    assert repository.routing_snapshots == {}
+
+
+async def test_auto_switch_configuration_rolls_back_when_persistence_fails() -> None:
+    repository = FailingRoutingRepository()
+    routing = RoutingService(
+        state_handler=repository.save_routing_snapshot,
+    )
+    await routing.assign("US", "AAPL", "source-a")
+    before = routing.get("US", "AAPL")
+    repository_before = dict(repository.routing_snapshots)
+    repository.fail_flush = True
+
+    with pytest.raises(
+        RuntimeError,
+        match="forced routing persistence failure",
+    ):
+        await routing.set_auto_switch("US", "AAPL", False)
+
+    assert routing.get("US", "AAPL") == before
+    assert repository.routing_snapshots == repository_before
+
+
+async def test_automatic_switch_and_history_roll_back_when_persistence_fails() -> None:
+    repository = FailingRoutingRepository()
+    routing = RoutingService(
+        state_handler=repository.save_routing_snapshot,
+    )
+    await routing.assign("US", "AAPL", "source-a")
+    before = routing.get("US", "AAPL")
+    repository_before = dict(repository.routing_snapshots)
+    switches_before = list(routing.switches)
+    degraded_scores = {
+        "source-a": score(
+            "source-a",
+            "55",
+            state=QualityState.DEGRADED,
+        ),
+        "source-b": score("source-b", "80"),
+    }
+    now = datetime(2026, 7, 19, tzinfo=UTC)
+    for offset in range(2):
+        await routing.evaluate(
+            "US",
+            "AAPL",
+            degraded_scores,
+            QualityConfig(),
+            config_version=1,
+            now=now + timedelta(seconds=offset * 10),
+        )
+    before = routing.get("US", "AAPL")
+    repository.fail_flush = True
+
+    with pytest.raises(
+        RuntimeError,
+        match="forced routing persistence failure",
+    ):
+        await routing.evaluate(
+            "US",
+            "AAPL",
+            degraded_scores,
+            QualityConfig(),
+            config_version=1,
+            now=now + timedelta(seconds=20),
+        )
+
+    assert routing.get("US", "AAPL") == before
+    assert routing.switches == switches_before
+    assert repository.routing_snapshots == repository_before
+
+    repository.fail_flush = False
+    switched = await routing.evaluate(
+        "US",
+        "AAPL",
+        degraded_scores,
+        QualityConfig(),
+        config_version=1,
+        now=now + timedelta(seconds=30),
+    )
+    assert switched.primary_source_id == "source-b"
 
 
 async def test_three_low_score_periods_trigger_switch() -> None:

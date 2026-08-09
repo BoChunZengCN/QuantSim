@@ -39,6 +39,10 @@ docker compose up -d --build
 docker compose stop
 ```
 
+模拟交易的 SQLite 数据库、订单、成交、持仓和审计记录保存于 Compose 的
+`quantsim-data` 命名卷（容器内 `/app/data`）。不要使用 `docker compose down -v`，
+除非已备份且明确要永久删除本地历史。
+
 ## 不使用 Docker 的开发方式
 
 后端：
@@ -59,6 +63,15 @@ pnpm dev
 
 开发服务器通过 Vite 将 `/api` 和 `/ws` 转发到本机后端。此模式使用内存存储，
 不会验证 Redpanda、ClickHouse 或 Redis。
+
+如需在不使用 Docker 时验证重启后的交易历史，请使用持久化工厂并指定本地路径：
+
+```powershell
+cd backend
+$env:DATABASE_PATH = "../data/quantsim.db"
+$env:BACKUP_DIR = "../data/backups"
+uv run uvicorn quantsim.main:create_production_app --factory --reload
+```
 
 ## 测试
 
@@ -83,3 +96,7 @@ Docker 可用后，运行 `cd e2e && pnpm test` 执行完整操作路径验收�
 
 第四阶段交易规则、费用和风控说明见 `docs/trading-rules-fees-risk.md`。默认费率
 仅为模拟参数，不代表真实市场或券商规则。
+
+持久化交易的日常操作、重启恢复、审计导出和备份说明见
+`docs/trading-persistence-audit.md`。删除未备份的 `data/quantsim.db` 将永久丢失
+历史数据。

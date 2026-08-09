@@ -19,6 +19,9 @@ const navigation = [
   ["/quality-config", "质量配置", "08"],
   ["/trading", "模拟交易", "09"],
   ["/trading-policy", "交易规则", "10"],
+  ["/portfolio", "资产与收益", "11"],
+  ["/audit", "审计与追踪", "12"],
+  ["/persistence", "本地持久化", "13"],
 ]
 
 onMounted(async () => {

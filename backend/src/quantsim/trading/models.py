@@ -34,6 +34,11 @@ class OrderStatus(StrEnum):
     REJECTED = "REJECTED"
 
 
+class OrderRecoveryStatus(StrEnum):
+    ACTIVE = "ACTIVE"
+    RECOVERY_PENDING = "RECOVERY_PENDING"
+
+
 class Order(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -46,6 +51,7 @@ class Order(BaseModel):
     order_type: OrderType
     quantity: Decimal = Field(gt=0)
     limit_price: Decimal | None = Field(default=None, gt=0)
+    previous_close: Decimal | None = Field(default=None, gt=0)
     filled_quantity: Decimal = Field(default=Decimal("0"), ge=0)
     average_fill_price: Decimal | None = Field(default=None, gt=0)
     status: OrderStatus = OrderStatus.PENDING
@@ -56,6 +62,8 @@ class Order(BaseModel):
     config_version: int = Field(default=1, ge=1)
     estimated_fees: Decimal = Field(default=Decimal("0"), ge=0)
     reserved_cash: Decimal = Field(default=Decimal("0"), ge=0)
+    recovery_status: OrderRecoveryStatus = OrderRecoveryStatus.ACTIVE
+    trace_id: str | None = None
 
     @field_validator("symbol")
     @classmethod
@@ -124,6 +132,7 @@ class Account(BaseModel):
     currency: Currency
     cash_balance: Decimal
     frozen_cash: Decimal = Decimal("0")
+    initial_cash: Decimal | None = None
 
     @computed_field
     @property

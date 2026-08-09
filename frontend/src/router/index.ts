@@ -10,6 +10,9 @@ import RoutingView from "../views/RoutingView.vue"
 import SourcesView from "../views/SourcesView.vue"
 import TradingView from "../views/TradingView.vue"
 import TradingPolicyView from "../views/TradingPolicyView.vue"
+import PortfolioView from "../views/PortfolioView.vue"
+import AuditView from "../views/AuditView.vue"
+import PersistenceView from "../views/PersistenceView.vue"
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -24,5 +27,8 @@ export const router = createRouter({
     { path: "/quality-config", component: QualityConfigView, meta: { title: "质量配置" } },
     { path: "/trading", component: TradingView, meta: { title: "模拟交易" } },
     { path: "/trading-policy", component: TradingPolicyView, meta: { title: "交易规则" } },
+    { path: "/portfolio", component: PortfolioView, meta: { title: "资产与收益" } },
+    { path: "/audit", component: AuditView, meta: { title: "审计与追踪" } },
+    { path: "/persistence", component: PersistenceView, meta: { title: "本地持久化" } },
   ],
 })

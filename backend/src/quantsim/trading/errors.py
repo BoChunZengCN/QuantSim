@@ -12,6 +12,10 @@ class AccountNotFound(TradingError):
     status_code = 404
 
 
+class AccountAlreadyExists(TradingError):
+    code = "ACCOUNT_ALREADY_EXISTS"
+
+
 class AccountMarketMismatch(TradingError):
     code = "ACCOUNT_MARKET_MISMATCH"
 

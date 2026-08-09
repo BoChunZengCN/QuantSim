@@ -19,6 +19,15 @@ import type {
   TradingOrder,
   TradingPosition,
 } from "../api/trading-types"
+import type {
+  AuditEvent,
+  AuditPage,
+  BackupResult,
+  DailyAccountSnapshot,
+  PersistenceStatus,
+  PortfolioSummary,
+  ValuedPosition,
+} from "../api/persistence-types"
 
 const emptyQuality = (): Quality => ({
   accepted: 0,
@@ -48,6 +57,14 @@ export const usePlatformStore = defineStore("platform", {
     tradingPolicy: null as TradingPolicy | null,
     tradingPolicyAudits: [] as Record<string, unknown>[],
     tradingRejections: [] as Record<string, unknown>[],
+    portfolioSummary: null as PortfolioSummary | null,
+    portfolioPositions: [] as ValuedPosition[],
+    dailySnapshots: [] as DailyAccountSnapshot[],
+    auditEvents: [] as AuditEvent[],
+    auditNextCursor: null as string | null,
+    activeTrace: [] as AuditEvent[],
+    persistenceStatus: null as PersistenceStatus | null,
+    lastBackup: null as BackupResult | null,
   }),
   getters: {
     runningSources: (state) => state.sources.filter((source) => source.state === "running").length,
@@ -250,6 +267,65 @@ export const usePlatformStore = defineStore("platform", {
           settlement_date: settlementDate,
           request_id: `${Date.now()}-${Math.random()}`,
         }),
+      })
+      await this.loadTrading()
+    },
+    async loadPortfolio(accountId: string) {
+      const query = encodeURIComponent(accountId)
+      const [summary, positions, snapshots] = await Promise.all([
+        this.request<PortfolioSummary>(`/api/portfolio/summary?account_id=${query}`),
+        this.request<ValuedPosition[]>(`/api/portfolio/positions?account_id=${query}`),
+        this.request<DailyAccountSnapshot[]>(
+          `/api/portfolio/daily-snapshots?account_id=${query}`,
+        ),
+      ])
+      this.portfolioSummary = summary
+      this.portfolioPositions = positions
+      this.dailySnapshots = snapshots
+    },
+    async loadAuditEvents(filters: Record<string, string>) {
+      const params = new URLSearchParams()
+      Object.entries(filters).forEach(([key, value]) => {
+        if (value) params.set(key, value)
+      })
+      const suffix = params.size ? `?${params.toString()}` : ""
+      const page = await this.request<AuditPage>(`/api/audit/events${suffix}`)
+      this.auditEvents = page.items
+      this.auditNextCursor = page.next_cursor
+    },
+    async loadMoreAuditEvents(filters: Record<string, string>) {
+      if (!this.auditNextCursor) return
+      const params = new URLSearchParams()
+      Object.entries(filters).forEach(([key, value]) => {
+        if (value) params.set(key, value)
+      })
+      params.set("cursor", this.auditNextCursor)
+      const page = await this.request<AuditPage>(
+        `/api/audit/events?${params.toString()}`,
+      )
+      this.auditEvents.push(...page.items)
+      this.auditNextCursor = page.next_cursor
+    },
+    async loadTrace(traceId: string) {
+      this.activeTrace = await this.request<AuditEvent[]>(
+        `/api/audit/traces/${encodeURIComponent(traceId)}`,
+      )
+    },
+    async loadPersistence() {
+      this.persistenceStatus = await this.request<PersistenceStatus>(
+        "/api/system/persistence",
+      )
+    },
+    async backupNow() {
+      this.lastBackup = await this.request<BackupResult>("/api/system/backup", {
+        method: "POST",
+      })
+      await this.loadPersistence()
+    },
+    async resumeRecoveredOrders(orderIds: string[]) {
+      await this.request("/api/trading/orders/recovery/resume", {
+        method: "POST",
+        body: JSON.stringify({ order_ids: orderIds }),
       })
       await this.loadTrading()
     },

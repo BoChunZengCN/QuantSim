@@ -55,8 +55,12 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
       CLICKHOUSE_URL: http://default:quantsim-local@clickhouse:8123
       REDIS_URL: redis://redis:6379/0
+      DATABASE_PATH: ${DATABASE_PATH:-/app/data/quantsim.db}
+      BACKUP_DIR: ${BACKUP_DIR:-/app/data/backups}
     ports:
       - "18000:8000"
+    volumes:
+      - quantsim-data:/app/data
     depends_on:
       redpanda:
         condition: service_healthy
@@ -81,3 +85,4 @@ services:
 volumes:
   clickhouse-data:
   redis-data:
+  quantsim-data:

@@ -28,6 +28,131 @@ jobs:
           uv sync --group dev
           uv run ruff check .
           uv run pytest tests/unit -q
+      - name: Verify persistent API restart
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          data_dir="$(mktemp -d)"
+          export DATA_DIR="$data_dir"
+          export DATABASE_PATH="$data_dir/quantsim.db"
+          export BACKUP_DIR="$data_dir/backups"
+
+          start_api() {
+            uv run uvicorn quantsim.main:create_production_app --factory --host 127.0.0.1 --port 18001 > "$data_dir/api.log" 2>&1 &
+            api_pid=$!
+            for _ in $(seq 1 50); do
+              if python -c "from urllib.request import urlopen; urlopen('http://127.0.0.1:18001/api/health', timeout=1)" 2>/dev/null; then
+                return
+              fi
+              sleep 0.2
+            done
+            cat "$data_dir/api.log"
+            return 1
+          }
+
+          stop_api() {
+            kill "$api_pid"
+            wait "$api_pid" || true
+          }
+
+          trap 'stop_api 2>/dev/null || true' EXIT
+          start_api
+          python - <<'PY' > "$data_dir/before.json"
+          import json
+          import time
+          from urllib.request import Request, urlopen
+
+          base = "http://127.0.0.1:18001"
+
+          def request(method, path, payload=None, headers=None):
+              body = json.dumps(payload).encode() if payload is not None else None
+              request = Request(
+                  f"{base}{path}", data=body, method=method,
+                  headers={"Content-Type": "application/json", **(headers or {})},
+              )
+              with urlopen(request, timeout=5) as response:
+                  return json.load(response)
+
+          source_id = "restart-check"
+          request("POST", "/api/sources", {"id": source_id, "name": "Restart check", "market": "US", "seed": 31})
+          request("POST", f"/api/sources/{source_id}/subscriptions", {"symbol": "AAPL"})
+          request("PUT", "/api/routing/US/AAPL/primary", {"source_id": source_id})
+          request("POST", f"/api/sources/{source_id}/actions/start")
+
+          deadline = time.monotonic() + 10
+          while True:
+              try:
+                  request("GET", "/api/trading/quotes/US/AAPL")
+                  break
+              except Exception:
+                  if time.monotonic() >= deadline:
+                      raise
+                  time.sleep(0.2)
+
+          order = request(
+              "POST", "/api/trading/orders",
+              {
+                  "client_request_id": "restart-check-order",
+                  "account_id": "paper-usd",
+                  "market": "US",
+                  "symbol": "AAPL",
+                  "side": "BUY",
+                  "order_type": "MARKET",
+                  "quantity": "1",
+              },
+              {"x-request-id": "restart-check-trace"},
+          )
+          deadline = time.monotonic() + 10
+          while True:
+              fills = request("GET", "/api/trading/fills?account_id=paper-usd")
+              if any(item["order_id"] == order["order_id"] for item in fills):
+                  break
+              if time.monotonic() >= deadline:
+                  raise AssertionError("market order did not fill")
+              time.sleep(0.2)
+
+          request("POST", f"/api/sources/{source_id}/actions/stop")
+
+          state = {
+              "account": request("GET", "/api/trading/accounts/paper-usd"),
+              "orders": request("GET", "/api/trading/orders?account_id=paper-usd"),
+              "fills": request("GET", "/api/trading/fills?account_id=paper-usd"),
+              "positions": request("GET", "/api/portfolio/positions?account_id=paper-usd"),
+              "summary": request("GET", "/api/portfolio/summary?account_id=paper-usd"),
+              "snapshots": request("GET", "/api/portfolio/daily-snapshots?account_id=paper-usd"),
+              "trace": request("GET", "/api/audit/traces/restart-check-trace"),
+              "quote": request("GET", "/api/trading/quotes/US/AAPL"),
+          }
+          assert state["trace"][-1]["event_type"] == "POSITION_CHANGED"
+          print(json.dumps(state, sort_keys=True))
+          PY
+          stop_api
+          start_api
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          from urllib.request import urlopen
+
+          base = "http://127.0.0.1:18001"
+
+          def get(path):
+              with urlopen(f"{base}{path}", timeout=5) as response:
+                  return json.load(response)
+
+          before = json.loads((Path(os.environ["DATA_DIR"]) / "before.json").read_text())
+          after = {
+              "account": get("/api/trading/accounts/paper-usd"),
+              "orders": get("/api/trading/orders?account_id=paper-usd"),
+              "fills": get("/api/trading/fills?account_id=paper-usd"),
+              "positions": get("/api/portfolio/positions?account_id=paper-usd"),
+              "summary": get("/api/portfolio/summary?account_id=paper-usd"),
+              "snapshots": get("/api/portfolio/daily-snapshots?account_id=paper-usd"),
+              "trace": get("/api/audit/traces/restart-check-trace"),
+              "quote": get("/api/trading/quotes/US/AAPL"),
+          }
+          assert after == before
+          PY
       - name: Frontend checks
         working-directory: frontend
         run: |

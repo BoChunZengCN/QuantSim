@@ -1,10 +1,14 @@
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, status
+from fastapi import APIRouter, Body, Depends, Request, status
 
 from quantsim.api.dependencies import ApplicationServices
 from quantsim.api.router import services
-from quantsim.api.trading_schemas import SettlementRollover, TradingAccountCreate
+from quantsim.api.trading_schemas import (
+    OrderRecoveryResume,
+    SettlementRollover,
+    TradingAccountCreate,
+)
 from quantsim.trading.models import Market, SubmitOrder
 
 router = APIRouter(prefix="/api/trading", tags=["trading"])
@@ -36,9 +40,10 @@ async def get_account(
 @router.post("/orders", status_code=status.HTTP_201_CREATED)
 async def submit_order(
     body: SubmitOrder,
+    request: Request,
     app: ApplicationServices = Depends(services),
 ) -> object:
-    return await app.trading.submit_order(body)
+    return await app.trading.submit_order(body, trace_id=request.state.request_id)
 
 
 @router.post("/orders/preview")
@@ -55,6 +60,18 @@ async def cancel_order(
     app: ApplicationServices = Depends(services),
 ) -> object:
     return await app.trading.cancel_order(order_id)
+
+
+@router.post("/orders/recovery/resume")
+async def resume_recovered_orders(
+    body: OrderRecoveryResume,
+    request: Request,
+    app: ApplicationServices = Depends(services),
+) -> list[object]:
+    return await app.trading.resume_recovered_orders(
+        body.order_ids,
+        trace_id=request.state.request_id,
+    )
 
 
 @router.get("/orders")

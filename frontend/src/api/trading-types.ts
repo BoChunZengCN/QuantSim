@@ -23,6 +23,8 @@ export type TradingOrder = {
   average_fill_price: string | null
   status: string
   created_at: string
+  recovery_status: "ACTIVE" | "RECOVERY_PENDING"
+  trace_id: string | null
 }
 
 export type TradingFill = {

@@ -1,5 +1,7 @@
 from decimal import Decimal
 
+import pytest
+
 from quantsim.trading.models import Currency, Market
 from quantsim.trading.repository import InMemoryTradingRepository
 from quantsim.trading.service import TradingService
@@ -41,3 +43,19 @@ def test_creates_additional_account_with_matching_currency() -> None:
 
     assert created.currency is Currency.CNY
     assert created.cash_balance == Decimal("50000")
+
+
+def test_bootstrap_rolls_back_both_defaults_when_second_insert_fails() -> None:
+    class RejectSecondDefault(dict):
+        def __setitem__(self, key, value) -> None:
+            if key == "paper-cny":
+                raise RuntimeError("forced second default failure")
+            super().__setitem__(key, value)
+
+    repository = InMemoryTradingRepository()
+    repository.accounts = RejectSecondDefault()
+
+    with pytest.raises(RuntimeError, match="forced second default failure"):
+        TradingService(repository)
+
+    assert repository.accounts == {}

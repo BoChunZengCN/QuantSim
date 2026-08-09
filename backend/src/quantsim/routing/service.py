@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from time import perf_counter
@@ -36,17 +37,43 @@ class _Route:
 
 
 class RoutingService:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        restored_routes: list[RoutingSnapshot] | None = None,
+        state_handler: Callable[[RoutingSnapshot], None] | None = None,
+    ) -> None:
         self._routes: dict[tuple[str, str], _Route] = {}
         self.switches: list[SwitchRecord] = []
+        self._state_handler = state_handler
+        for snapshot in restored_routes or []:
+            key = (snapshot.market.upper(), snapshot.symbol.upper())
+            self._routes[key] = _Route(
+                market=key[0],
+                symbol=key[1],
+                state=snapshot.state,
+                primary=snapshot.primary_source_id,
+                candidates=snapshot.candidates,
+                auto_switch_enabled=snapshot.auto_switch_enabled,
+                cooldown_until=snapshot.cooldown_until,
+                last_reason=snapshot.last_reason,
+            )
 
     async def assign(self, market: str, symbol: str, source_id: str) -> RoutingSnapshot:
+        route_existed = self._key(market, symbol) in self._routes
         route = self._route(market, symbol)
         async with route.lock:
-            route.primary = source_id
-            route.state = RoutingState.ACTIVE
-            route.last_reason = "manual_assignment"
-            return route.snapshot()
+            checkpoint = self._checkpoint(route, route_existed=route_existed)
+            try:
+                route.primary = source_id
+                route.state = RoutingState.ACTIVE
+                route.last_reason = "manual_assignment"
+                snapshot = route.snapshot()
+                self._persist(snapshot)
+                return snapshot
+            except Exception:
+                self._rollback(route, checkpoint)
+                raise
 
     async def manual_switch(
         self,
@@ -64,19 +91,35 @@ class RoutingService:
             raise ValueError("target source has no quality score")
         if target.state is not QualityState.HEALTHY and not confirm_unhealthy:
             raise ValueError("manual switch to unhealthy source requires confirmation")
+        route_existed = self._key(market, symbol) in self._routes
         route = self._route(market, symbol)
         async with route.lock:
             return self._switch(
-                route, source_id, "manual_switch", scores, config_version, now, 0
+                route,
+                source_id,
+                "manual_switch",
+                scores,
+                config_version,
+                now,
+                0,
+                rollback=self._checkpoint(route, route_existed=route_existed),
             )
 
     async def set_auto_switch(
         self, market: str, symbol: str, enabled: bool
     ) -> RoutingSnapshot:
+        route_existed = self._key(market, symbol) in self._routes
         route = self._route(market, symbol)
         async with route.lock:
-            route.auto_switch_enabled = enabled
-            return route.snapshot()
+            checkpoint = self._checkpoint(route, route_existed=route_existed)
+            try:
+                route.auto_switch_enabled = enabled
+                snapshot = route.snapshot()
+                self._persist(snapshot)
+                return snapshot
+            except Exception:
+                self._rollback(route, checkpoint)
+                raise
 
     async def evaluate(
         self,
@@ -88,8 +131,10 @@ class RoutingService:
         config_version: int,
         now: datetime,
     ) -> RoutingSnapshot:
+        route_existed = self._key(market, symbol) in self._routes
         route = self._route(market, symbol)
         async with route.lock:
+            checkpoint = self._checkpoint(route, route_existed=route_existed)
             route.candidates = tuple(
                 score.source_id
                 for score in sorted(
@@ -136,11 +181,19 @@ class RoutingService:
             elapsed_ms = round((perf_counter() - started) * 1000)
             if backup is None:
                 return self._switch(
-                    route, None, "no_healthy_backup", scores, config_version, now, elapsed_ms
+                    route,
+                    None,
+                    "no_healthy_backup",
+                    scores,
+                    config_version,
+                    now,
+                    elapsed_ms,
+                    rollback=checkpoint,
                 )
             return self._switch(
                 route, backup.source_id, reason, scores, config_version, now, elapsed_ms,
                 cooldown_seconds=config.cooldown_seconds,
+                rollback=checkpoint,
             )
 
     def selected(self, event: MarketEvent) -> MarketEvent | None:
@@ -193,7 +246,9 @@ class RoutingService:
         elapsed_ms: int,
         *,
         cooldown_seconds: int | None = None,
+        rollback: tuple[RoutingSnapshot, int, int, bool] | None = None,
     ) -> RoutingSnapshot:
+        checkpoint = rollback or self._checkpoint(route)
         previous = route.primary
         if previous == target:
             return route.snapshot()
@@ -220,13 +275,57 @@ class RoutingService:
                 switched_at=now,
             )
         )
-        return route.snapshot()
+        snapshot = route.snapshot()
+        try:
+            self._persist(snapshot)
+            return snapshot
+        except Exception:
+            self._rollback(route, checkpoint)
+            raise
 
     def _route(self, market: str, symbol: str) -> _Route:
-        key = (market.upper(), symbol.upper())
+        key = self._key(market, symbol)
         if key not in self._routes:
             self._routes[key] = _Route(market=key[0], symbol=key[1])
         return self._routes[key]
+
+    @staticmethod
+    def _key(market: str, symbol: str) -> tuple[str, str]:
+        return market.upper(), symbol.upper()
+
+    def _persist(self, snapshot: RoutingSnapshot) -> None:
+        if self._state_handler is not None:
+            self._state_handler(snapshot)
+
+    def _checkpoint(
+        self,
+        route: _Route,
+        *,
+        route_existed: bool = True,
+    ) -> tuple[RoutingSnapshot, int, int, bool]:
+        return (
+            route.snapshot(),
+            route.low_score_periods,
+            len(self.switches),
+            route_existed,
+        )
+
+    def _rollback(
+        self,
+        route: _Route,
+        checkpoint: tuple[RoutingSnapshot, int, int, bool],
+    ) -> None:
+        snapshot, low_score_periods, switch_count, route_existed = checkpoint
+        route.state = snapshot.state
+        route.primary = snapshot.primary_source_id
+        route.candidates = snapshot.candidates
+        route.auto_switch_enabled = snapshot.auto_switch_enabled
+        route.cooldown_until = snapshot.cooldown_until
+        route.last_reason = snapshot.last_reason
+        route.low_score_periods = low_score_periods
+        del self.switches[switch_count:]
+        if not route_existed:
+            self._routes.pop((route.market, route.symbol), None)
 
 
 def item_source(item: QualityScore) -> str:
