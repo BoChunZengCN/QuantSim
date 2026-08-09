@@ -141,8 +141,17 @@ class InMemoryTradingRepository:
         return list(self.simulator_states.values())
 
     def save_routing_snapshot(self, snapshot: RoutingSnapshot) -> None:
-        self.routing_snapshots[(snapshot.market, snapshot.symbol)] = snapshot
-        self.flush()
+        key = (snapshot.market, snapshot.symbol)
+        previous = self.routing_snapshots.get(key)
+        self.routing_snapshots[key] = snapshot
+        try:
+            self.flush()
+        except Exception:
+            if previous is None:
+                self.routing_snapshots.pop(key, None)
+            else:
+                self.routing_snapshots[key] = previous
+            raise
 
     def list_routing_snapshots(self) -> list[RoutingSnapshot]:
         return list(self.routing_snapshots.values())

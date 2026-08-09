@@ -62,12 +62,17 @@ class RoutingService:
     async def assign(self, market: str, symbol: str, source_id: str) -> RoutingSnapshot:
         route = self._route(market, symbol)
         async with route.lock:
-            route.primary = source_id
-            route.state = RoutingState.ACTIVE
-            route.last_reason = "manual_assignment"
-            snapshot = route.snapshot()
-            self._persist(snapshot)
-            return snapshot
+            checkpoint = self._checkpoint(route)
+            try:
+                route.primary = source_id
+                route.state = RoutingState.ACTIVE
+                route.last_reason = "manual_assignment"
+                snapshot = route.snapshot()
+                self._persist(snapshot)
+                return snapshot
+            except Exception:
+                self._rollback(route, checkpoint)
+                raise
 
     async def manual_switch(
         self,
@@ -96,10 +101,15 @@ class RoutingService:
     ) -> RoutingSnapshot:
         route = self._route(market, symbol)
         async with route.lock:
-            route.auto_switch_enabled = enabled
-            snapshot = route.snapshot()
-            self._persist(snapshot)
-            return snapshot
+            checkpoint = self._checkpoint(route)
+            try:
+                route.auto_switch_enabled = enabled
+                snapshot = route.snapshot()
+                self._persist(snapshot)
+                return snapshot
+            except Exception:
+                self._rollback(route, checkpoint)
+                raise
 
     async def evaluate(
         self,
@@ -113,6 +123,7 @@ class RoutingService:
     ) -> RoutingSnapshot:
         route = self._route(market, symbol)
         async with route.lock:
+            checkpoint = self._checkpoint(route)
             route.candidates = tuple(
                 score.source_id
                 for score in sorted(
@@ -159,11 +170,19 @@ class RoutingService:
             elapsed_ms = round((perf_counter() - started) * 1000)
             if backup is None:
                 return self._switch(
-                    route, None, "no_healthy_backup", scores, config_version, now, elapsed_ms
+                    route,
+                    None,
+                    "no_healthy_backup",
+                    scores,
+                    config_version,
+                    now,
+                    elapsed_ms,
+                    rollback=checkpoint,
                 )
             return self._switch(
                 route, backup.source_id, reason, scores, config_version, now, elapsed_ms,
                 cooldown_seconds=config.cooldown_seconds,
+                rollback=checkpoint,
             )
 
     def selected(self, event: MarketEvent) -> MarketEvent | None:
@@ -216,7 +235,9 @@ class RoutingService:
         elapsed_ms: int,
         *,
         cooldown_seconds: int | None = None,
+        rollback: tuple[RoutingSnapshot, int, int] | None = None,
     ) -> RoutingSnapshot:
+        checkpoint = rollback or self._checkpoint(route)
         previous = route.primary
         if previous == target:
             return route.snapshot()
@@ -244,8 +265,12 @@ class RoutingService:
             )
         )
         snapshot = route.snapshot()
-        self._persist(snapshot)
-        return snapshot
+        try:
+            self._persist(snapshot)
+            return snapshot
+        except Exception:
+            self._rollback(route, checkpoint)
+            raise
 
     def _route(self, market: str, symbol: str) -> _Route:
         key = (market.upper(), symbol.upper())
@@ -256,6 +281,27 @@ class RoutingService:
     def _persist(self, snapshot: RoutingSnapshot) -> None:
         if self._state_handler is not None:
             self._state_handler(snapshot)
+
+    def _checkpoint(
+        self,
+        route: _Route,
+    ) -> tuple[RoutingSnapshot, int, int]:
+        return route.snapshot(), route.low_score_periods, len(self.switches)
+
+    def _rollback(
+        self,
+        route: _Route,
+        checkpoint: tuple[RoutingSnapshot, int, int],
+    ) -> None:
+        snapshot, low_score_periods, switch_count = checkpoint
+        route.state = snapshot.state
+        route.primary = snapshot.primary_source_id
+        route.candidates = snapshot.candidates
+        route.auto_switch_enabled = snapshot.auto_switch_enabled
+        route.cooldown_until = snapshot.cooldown_until
+        route.last_reason = snapshot.last_reason
+        route.low_score_periods = low_score_periods
+        del self.switches[switch_count:]
 
 
 def item_source(item: QualityScore) -> str:
